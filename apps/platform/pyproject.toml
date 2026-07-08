@@ -46,6 +46,7 @@ odp-gen-config = "od_platform.runtime_config.generator:main"
 odp-train = "od_platform.cli.train:main"
 odp-infer = "od_platform.cli.infer:main"
 odp-val = "od_platform.cli.evaluate_model:main"
+odp-detect = "od_platform.cli.detect_app:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/od_platform"]
