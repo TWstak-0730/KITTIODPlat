@@ -13,7 +13,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 # 注册表单例
 _REGISTRY: dict[str, ConverterEntry] = {}
-_loaded = False
+_LAZY_INITIALIZED = False
 
 
 @dataclass(frozen=True)
@@ -45,16 +45,21 @@ def register(format_name: str, supported_tasks: tuple[str, ...] = ("detect",)):
     return decorator
 
 
+def _normalize_format_name(name: str) -> str:
+    """归一化格式名"""
+    return name.strip().lower()
+
+
 def _ensure_converters_loaded():
     """确保转换器已加载"""
-    global _loaded
-    if _loaded:
+    global _LAZY_INITIALIZED
+    if _LAZY_INITIALIZED:
         return
-    _loaded = True
     
     try:
         from od_platform.common.registry_utils import import_package_modules
         import_package_modules("od_platform.data_pipeline.convert.converters")
+        _LAZY_INITIALIZED = True
     except Exception:
         pass
 
@@ -63,10 +68,11 @@ def get_converter(name: str, task: str | None = None) -> ConverterEntry:
     """获取转换器"""
     _ensure_converters_loaded()
     
-    entry = _REGISTRY.get(name)
+    normalized = _normalize_format_name(name)
+    entry = _REGISTRY.get(normalized)
     if entry is None:
         available = ", ".join(_REGISTRY.keys())
-        raise KeyError(f"未知格式: {name!r}。可用格式: {available}")
+        raise ValueError(f"未知格式: {name!r}。可用格式: {available}")
     
     if task and not entry.supports(task):
         raise ValueError(f"格式 {name!r} 不支持任务 {task!r}")
@@ -81,6 +87,12 @@ def list_converters(task: str | None = None) -> list[str]:
     if task:
         return [name for name, entry in _REGISTRY.items() if entry.supports(task)]
     return list(_REGISTRY.keys())
+
+
+def list_capabilities() -> dict[str, tuple[str, ...]]:
+    """列出所有格式及其支持的任务"""
+    _ensure_converters_loaded()
+    return {name: entry.supported_tasks for name, entry in _REGISTRY.items()}
 
 
 def available_formats() -> list[str]:

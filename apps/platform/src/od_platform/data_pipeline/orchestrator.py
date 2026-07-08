@@ -6,16 +6,25 @@
 
 from __future__ import annotations
 
+import logging
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Sequence
 
 from od_platform.common import paths
+from od_platform.common.constants import COVERAGE_HARD_THRESHOLD, COVERAGE_SOFT_THRESHOLD
 from od_platform.data_pipeline.convert.registry import get_converter, ConvertOptions
+from od_platform.data_pipeline.convert.service import convert_data_to_yolo
 from od_platform.data_pipeline.split.split_service import split_pairs
 from od_platform.data_pipeline.split.materializer import materialize, SplitOutputDirs
 from od_platform.data_pipeline.split.yaml_writer import write_dataset_yaml
 from od_platform.data_pipeline.split.report import analyze_class_balance, render_balance_report
+
+logger = logging.getLogger(__name__)
+
+# 支持的图片格式
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 
 
 @dataclass
@@ -76,22 +85,19 @@ class DatasetPipeline:
             raise FileNotFoundError(f"未找到标注目录: {raw_dir}")
         
         # 3. 查找图片目录
-        images_dir = None
-        for name in ["images", "Images"]:
-            candidate = raw_dir / name
-            if candidate.exists():
-                images_dir = candidate
-                break
+        images_dir = raw_dir / "images"
+        if not images_dir.exists():
+            images_dir = raw_dir
         
-        if images_dir is None:
-            images_dir = raw_dir  # 假设图片在根目录
+        # 4. 覆盖率校验
+        self._check_coverage(images_dir, annotations_dir)
         
-        # 4. 使用 tempfile 进行转换（保护 raw 只读）
+        # 5. 使用 tempfile 进行转换（保护 raw 只读）
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir)
             staging_labels = tmp_path / "labels"
             
-            # 5. 转换格式
+            # 6. 转换格式
             options = ConvertOptions(
                 task=self.task,
                 overwrite=self.overwrite,
@@ -100,25 +106,30 @@ class DatasetPipeline:
                 extra=self.convert_extra,
             )
             
-            converter_entry = get_converter(self.annotation_format, self.task)
-            classes = converter_entry.func(annotations_dir, staging_labels, options)
+            classes = convert_data_to_yolo(
+                annotations_dir,
+                staging_labels,
+                self.annotation_format,
+                options,
+                task=self.task,
+            )
             
-            # 6. 配对图片和标签
+            # 7. 配对图片和标签
             pairs = self._pair_images_with_labels(images_dir, staging_labels)
             
-            # 7. 构建标签映射
-            labels_per_image = self._build_labels_per_image(pairs, staging_labels)
+            # 8. 构建标签映射（返回类名而非class_id）
+            labels_per_image = self._build_labels_per_image(pairs, staging_labels, classes)
             
-            # 8. 类别平衡报告
+            # 9. 类别平衡报告
             report = analyze_class_balance(labels_per_image, classes, self.train_rate, self.val_rate)
             balance_lines = render_balance_report(report, self.annotation_format)
             for line, is_warning in balance_lines:
                 if is_warning:
-                    print(f"  ⚠️ {line}")
+                    logger.warning(line)
                 else:
-                    print(f"  {line}")
+                    logger.info(line)
             
-            # 9. 划分数据集
+            # 10. 划分数据集
             manifest = split_pairs(
                 pairs,
                 train_rate=self.train_rate,
@@ -128,9 +139,9 @@ class DatasetPipeline:
                 labels_per_image=labels_per_image,
             )
             
-            # 10. 落盘
+            # 11. 落盘
             processed_dir = paths.dataset_processed_dir(self.dataset)
-            dirs = SplitOutputDirs.from_root(processed_dir)
+            dirs = SplitOutputDirs.for_dataset_root(processed_dir)
             
             counts = materialize(
                 manifest,
@@ -139,7 +150,7 @@ class DatasetPipeline:
                 labels_root=staging_labels,
             )
             
-            # 11. 生成 YAML
+            # 12. 生成 YAML
             yaml_path = paths.dataset_yaml_path(self.dataset)
             write_dataset_yaml(
                 yaml_path,
@@ -158,6 +169,31 @@ class DatasetPipeline:
                 classes=classes,
             )
     
+    def _check_coverage(self, images_dir: Path, annotations_dir: Path) -> None:
+        """校验图像-标注覆盖率"""
+        # 统计图片数
+        image_count = sum(1 for f in images_dir.rglob("*") if f.suffix.lower() in IMAGE_EXTENSIONS)
+        
+        # 统计标注数
+        label_count = sum(1 for f in annotations_dir.rglob("*.txt"))
+        
+        if image_count == 0:
+            raise ValueError(f"未找到图片文件: {images_dir}")
+        
+        coverage = label_count / image_count if image_count > 0 else 0
+        
+        if coverage < COVERAGE_HARD_THRESHOLD:
+            raise ValueError(
+                f"图像-标注覆盖率过低: {coverage:.1%} < {COVERAGE_HARD_THRESHOLD:.0%}。"
+                f"图片数: {image_count}, 标注数: {label_count}"
+            )
+        
+        if coverage < COVERAGE_SOFT_THRESHOLD:
+            logger.warning(
+                f"图像-标注覆盖率偏低: {coverage:.1%} < {COVERAGE_SOFT_THRESHOLD:.0%}。"
+                f"图片数: {image_count}, 标注数: {label_count}"
+            )
+    
     def _pair_images_with_labels(
         self,
         images_dir: Path,
@@ -166,11 +202,8 @@ class DatasetPipeline:
         """配对图片和标签"""
         pairs = []
         
-        # 支持的图片格式
-        image_extensions = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
-        
         for img_path in images_dir.rglob("*"):
-            if img_path.suffix.lower() in image_extensions:
+            if img_path.suffix.lower() in IMAGE_EXTENSIONS:
                 # 查找对应的标签文件
                 lbl_path = labels_dir / (img_path.stem + ".txt")
                 pairs.append((img_path, lbl_path))
@@ -181,12 +214,13 @@ class DatasetPipeline:
         self,
         pairs: list[tuple[Path, Path]],
         labels_dir: Path,
+        classes: list[str],
     ) -> dict[str, list[str]]:
-        """构建每张图片的标签映射"""
+        """构建每张图片的标签映射（返回类名列表）"""
         result = {}
         
         for img_path, lbl_path in pairs:
-            img_key = str(img_path)
+            img_key = str(img_path.relative_to(paths.ROOT_DIR))
             labels = []
             
             if lbl_path.exists():
@@ -198,8 +232,12 @@ class DatasetPipeline:
                         parts = line.split()
                         if parts:
                             # YOLO 格式：class_id x_center y_center width height
-                            # 这里只返回 class_id 字符串
-                            labels.append(parts[0])
+                            try:
+                                class_id = int(parts[0])
+                                if 0 <= class_id < len(classes):
+                                    labels.append(classes[class_id])
+                            except (ValueError, IndexError):
+                                pass
             
             result[img_key] = labels
         

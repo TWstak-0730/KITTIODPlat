@@ -7,13 +7,19 @@
 from od_platform.data_pipeline.convert.registry import (
     get_converter,
     list_converters,
+    list_capabilities,
     available_formats,
     ConvertOptions,
+    ConverterEntry,
+    register,
 )
 
 __all__ = [
     "get_converter",
     "list_converters",
+    "list_capabilities",
     "available_formats",
     "ConvertOptions",
+    "ConverterEntry",
+    "register",
 ]

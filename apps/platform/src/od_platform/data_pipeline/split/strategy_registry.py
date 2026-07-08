@@ -14,7 +14,7 @@ from od_platform.data_pipeline.split.manifest import PairList, SplitManifest
 
 # 注册表单例
 _STRATEGY_REGISTRY: dict[str, StrategyEntry] = {}
-_loaded = False
+_LAZY_INITIALIZED = False
 
 
 @dataclass
@@ -43,16 +43,21 @@ def register_strategy(name: str, requires_labels: bool = False):
     return decorator
 
 
+def _normalize_strategy_name(name: str) -> str:
+    """归一化策略名"""
+    return name.strip().lower()
+
+
 def _lazy_init():
     """延迟初始化：自动发现策略"""
-    global _loaded
-    if _loaded:
+    global _LAZY_INITIALIZED
+    if _LAZY_INITIALIZED:
         return
-    _loaded = True
     
     try:
         from od_platform.common.registry_utils import import_package_modules
         import_package_modules("od_platform.data_pipeline.split.strategies")
+        _LAZY_INITIALIZED = True
     except Exception:
         pass
 
@@ -61,10 +66,11 @@ def get_strategy(name: str) -> StrategyEntry:
     """获取策略"""
     _lazy_init()
     
-    entry = _STRATEGY_REGISTRY.get(name)
+    normalized = _normalize_strategy_name(name)
+    entry = _STRATEGY_REGISTRY.get(normalized)
     if entry is None:
         available = ", ".join(_STRATEGY_REGISTRY.keys())
-        raise KeyError(f"未知策略: {name!r}。可用策略: {available}")
+        raise ValueError(f"未知策略: {name!r}。可用策略: {available}")
     
     return entry
 

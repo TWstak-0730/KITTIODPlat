@@ -25,7 +25,8 @@ class SplitOutputDirs:
     test_labels: Path
     
     @classmethod
-    def from_root(cls, root: Path) -> SplitOutputDirs:
+    def for_dataset_root(cls, root: Path) -> SplitOutputDirs:
+        """从数据集根目录创建"""
         return cls(
             train_images=root / "train" / "images",
             train_labels=root / "train" / "labels",
@@ -36,8 +37,15 @@ class SplitOutputDirs:
         )
 
 
-def _copy_or_link(src: Path, dst: Path) -> None:
-    """复制或硬链接文件"""
+def _copy_or_link(src: Path, dst: Path, *, relative_to: Path | None = None) -> None:
+    """复制或硬链接文件，保持相对路径结构"""
+    if relative_to:
+        try:
+            rel_path = src.relative_to(relative_to)
+        except ValueError:
+            rel_path = Path(src.name)
+        dst = dst / rel_path
+    
     dst.parent.mkdir(parents=True, exist_ok=True)
     
     try:
@@ -65,6 +73,15 @@ def materialize(
     Returns:
         各组的文件数量
     """
+    # 清理已有目录
+    for dir_path in [
+        dirs.train_images, dirs.train_labels,
+        dirs.val_images, dirs.val_labels,
+        dirs.test_images, dirs.test_labels,
+    ]:
+        if dir_path.exists():
+            shutil.rmtree(dir_path)
+    
     counts = {"train": 0, "val": 0, "test": 0}
     
     for split_name, pairs, img_dir, lbl_dir in [
@@ -73,15 +90,13 @@ def materialize(
         ("test", manifest.test, dirs.test_images, dirs.test_labels),
     ]:
         for img_path, lbl_path in pairs:
-            # 复制图片
+            # 复制图片（保持相对路径结构）
             if img_path.exists():
-                dst_img = img_dir / img_path.name
-                _copy_or_link(img_path, dst_img)
+                _copy_or_link(img_path, img_dir, relative_to=image_root)
             
-            # 复制标签
+            # 复制标签（保持相对路径结构）
             if lbl_path.exists():
-                dst_lbl = lbl_dir / lbl_path.name
-                _copy_or_link(lbl_path, dst_lbl)
+                _copy_or_link(lbl_path, lbl_dir, relative_to=labels_root)
             
             counts[split_name] += 1
     
