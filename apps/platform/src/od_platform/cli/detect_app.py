@@ -23,9 +23,9 @@ def _build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 示例:
-  odp-detect --model best.pt --source image.jpg --mode collision
-  odp-detect --model best.pt --source video.mp4 --mode crossing
-  odp-detect --model best.pt --source 0 --mode collision --show
+  odp-detect --model yolo11n.pt --source image.jpg --mode collision
+  odp-detect --model yolo11n.pt --source video.mp4 --mode crossing
+  odp-detect --model yolo11n.pt --source 0 --mode collision --show
         """,
     )
 
@@ -51,8 +51,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--conf",
         type=float,
-        default=0.25,
-        help="置信度阈值（默认0.25）",
+        default=0.15,
+        help="置信度阈值（默认0.15，更低=更敏感）",
     )
     
     parser.add_argument(
@@ -119,8 +119,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
 
         # 加载模型
+        logger.info(f"加载模型: {args.model}")
         model = YOLO(args.model)
         class_names = model.names
+        logger.info(f"模型类别: {len(class_names)} 个")
 
         # 处理输入
         source = args.source
@@ -128,24 +130,51 @@ def main(argv: Optional[List[str]] = None) -> int:
         
         if is_camera:
             cap = cv2.VideoCapture(int(source))
+            logger.info(f"打开摄像头: {source}")
         else:
             cap = cv2.VideoCapture(source)
+            logger.info(f"打开视频: {source}")
 
         if not cap.isOpened():
             print(f"错误: 无法打开输入源: {source}", file=sys.stderr)
             return 1
 
+        # 获取视频信息
+        fps = int(cap.get(cv2.CAP_PROP_FPS)) or 30
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        logger.info(f"视频信息: {width}x{height} @ {fps}fps")
+
         # 创建输出目录
         if args.output_dir:
             args.output_dir.mkdir(parents=True, exist_ok=True)
 
+        # 创建视频写入器
+        writer = None
+        if args.save and not args.no_save and args.output_dir:
+            output_path = args.output_dir / f"{args.mode}_result.mp4"
+            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+            writer = cv2.VideoWriter(str(output_path), fourcc, fps, (width, height))
+            logger.info(f"输出视频: {output_path}")
+
         frame_count = 0
         alert_count = 0
 
-        print(f"开始{args.mode}检测...")
+        print(f"\n{'='*60}")
+        print(f"开始{args.mode}检测")
+        print(f"{'='*60}")
         print(f"模型: {args.model}")
         print(f"输入: {source}")
-        print("按 'q' 键退出")
+        print(f"置信度阈值: {args.conf}")
+        print(f"按 'q' 键退出")
+        print(f"{'='*60}\n")
+
+        import sys as sys_module
+        if sys_module.platform == "darwin":
+            # macOS: 使用主线程显示
+            window_name = f"ODPlatform - {args.mode.title()} Detection"
+            cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+            cv2.resizeWindow(window_name, 800, 600)
 
         while True:
             ret, frame = cap.read()
@@ -154,7 +183,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
             frame_count += 1
 
-            # 执行检测
+            # 执行检测（低置信度阈值以捕获更多目标）
             results = model(frame, conf=args.conf, verbose=False)
             result = results[0]
 
@@ -173,7 +202,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if alerts:
                     alert_count += len(alerts)
                     for alert in alerts:
-                        print(f"  ⚠️ 碰撞风险: {alert.vehicle1.class_name} - {alert.vehicle2.class_name} ({alert.risk_level})")
+                        logger.warning(f"⚠️ 碰撞风险: {alert.vehicle1.class_name} - {alert.vehicle2.class_name} ({alert.risk_level})")
 
             elif args.mode == "crossing":
                 # 行人过马路检测
@@ -184,31 +213,40 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if alerts:
                     alert_count += len(alerts)
                     for alert in alerts:
-                        print(f"  ⚠️ 过马路检测: {alert.pedestrian.class_name} - {alert.message}")
+                        logger.warning(f"⚠️ 过马路检测: {alert.pedestrian.class_name} - {alert.message}")
+
+            # 保存到视频
+            if writer:
+                writer.write(annotated)
 
             # 显示结果
             if args.show:
-                cv2.imshow(f"ODPlatform - {args.mode.title()} Detection", annotated)
-                if cv2.waitKey(1) & 0xFF == ord('q'):
+                cv2.imshow(window_name, annotated)
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord('q'):
+                    logger.info("用户按 'q' 键退出")
                     break
 
-            # 保存结果
-            if args.save and not args.no_save and args.output_dir:
-                output_path = args.output_dir / f"frame_{frame_count:06d}.jpg"
-                cv2.imwrite(str(output_path), annotated)
+            # 每100帧输出进度
+            if frame_count % 100 == 0:
+                logger.info(f"已处理 {frame_count} 帧，{alert_count} 个警报")
 
         # 清理
         cap.release()
+        if writer:
+            writer.release()
         if args.show:
             cv2.destroyAllWindows()
 
         # 输出统计
-        print("\n" + "=" * 60)
+        print(f"\n{'='*60}")
         print("检测完成")
-        print("=" * 60)
+        print(f"{'='*60}")
         print(f"处理帧数: {frame_count}")
         print(f"警报数量: {alert_count}")
-        print("=" * 60)
+        if writer:
+            print(f"输出视频: {output_path}")
+        print(f"{'='*60}")
 
         return 0
 
