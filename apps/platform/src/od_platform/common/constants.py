@@ -13,14 +13,27 @@ from __future__ import annotations
 from enum import Enum
 
 
-class Task(str, Enum):
+class _ConstantGroup:
+    """常量组基类"""
+    
+    @classmethod
+    def all(cls) -> list[str]:
+        """返回所有常量值"""
+        return [v.value for v in cls]
+    
+    @classmethod
+    def contains(cls, value: str) -> bool:
+        """检查值是否在常量组中"""
+        return value in cls.all()
+
+
+class Task(_ConstantGroup, str, Enum):
     """支持的视觉任务类型"""
     DETECT = "detect"
     SEGMENT = "segment"
-    CLASSIFY = "classify"
 
 
-class AnnotationFormat(str, Enum):
+class AnnotationFormat(_ConstantGroup, str, Enum):
     """支持的标注格式"""
     PASCAL_VOC = "pascal_voc"
     VOC = "voc"
@@ -29,7 +42,7 @@ class AnnotationFormat(str, Enum):
     YOLO = "yolo"
 
 
-class SplitStrategy(str, Enum):
+class SplitStrategy(_ConstantGroup, str, Enum):
     """支持的数据集划分策略"""
     RANDOM = "random"
     STRATIFIED = "stratified"
@@ -47,10 +60,16 @@ COVERAGE_SOFT_THRESHOLD = 0.90  # 低于此值警告
 # 默认划分比例
 DEFAULT_TRAIN_RATE = 0.8
 DEFAULT_VAL_RATE = 0.1
-# test_rate = 1 - train_rate - val_rate
 
 # 默认随机种子
 DEFAULT_RANDOM_SEED = 1210
+
+# 平衡报告阈值
+CLASS_MIN_IMAGES_HARD = 2
+CLASS_MIN_BOXES_WARN = 5
+CLASS_MIN_BOX_SHARE = 0.01
+CLASS_IMBALANCE_WARN_RATIO = 50
+CLASS_IMBALANCE_INFO_RATIO = 10
 
 # 格式别名映射
 FORMAT_ALIASES = {
@@ -67,3 +86,6 @@ STRATEGY_ALIASES = {
     "stratified": SplitStrategy.STRATIFIED,
     "stratified_multilabel": SplitStrategy.STRATIFIED_MULTILABEL,
 }
+
+# 图片扩展名
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}

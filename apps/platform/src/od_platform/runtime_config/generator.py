@@ -1,194 +1,146 @@
-"""
-YAML模板生成器
-
-从Pydantic字段反射生成自解释YAML模板。
-"""
-
+#!/usr/bin/env python
+# -*- coding:utf-8 -*-
+"""配置生成器: 从 Pydantic 字段反射出自解释 YAML 模板."""
 from __future__ import annotations
 
-import argparse
+import logging
 import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import yaml
+from od_platform.common.paths import runtime_config_path
+from od_platform.runtime_config.registry import CONFIG_REGISTRY
 
-from od_platform.runtime_config.registry import get_config_entry
-
-
-def _format_value(value: Any) -> str:
-    """格式化值为YAML格式"""
-    if value is None:
-        return ""
-    elif isinstance(value, bool):
-        return "true" if value else "false"
-    elif isinstance(value, str):
-        return f'"{value}"'
-    elif isinstance(value, (list, tuple)):
-        if not value:
-            return "[]"
-        return str(list(value))
-    else:
-        return str(value)
+logger = logging.getLogger(__name__)
 
 
 class ConfigGenerator:
-    """配置生成器"""
-    
-    def __init__(self, config_class: type):
-        """
-        初始化生成器
-        
-        Args:
-            config_class: Pydantic配置类
-        """
-        self.config_class = config_class
-    
+    """反射式 YAML 模板生成器."""
+
     def generate(
         self,
-        output_path: Path,
+        config_class,
+        output_path,
+        *,
         overwrite: bool = False,
         backup: bool = True,
-    ) -> Path:
-        """
-        生成YAML模板
-        
-        Args:
-            output_path: 输出路径
-            overwrite: 是否覆盖已有文件
-            backup: 覆盖时是否备份
-            
-        Returns:
-            生成的文件路径
-        """
-        # 检查文件是否存在
+        title: str | None = None,
+    ) -> bool:
+        output_path = Path(output_path)
+
         if output_path.exists() and not overwrite:
-            print(f"文件已存在，跳过生成: {output_path}")
-            return output_path
-        
-        # 备份已有文件
+            logger.info(f"配置文件已存在, 跳过生成: {output_path}")
+            return False
+
         if output_path.exists() and backup:
-            backup_path = output_path.with_suffix(f".yaml.{datetime.now().strftime('%Y%m%d%H%M%S')}.bak")
-            shutil.copy2(output_path, backup_path)
-            print(f"已备份: {backup_path}")
-        
-        # 确保目录存在
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            bak = output_path.with_name(f"{output_path.name}.bak.{stamp}")
+            shutil.copy2(output_path, bak)
+            logger.warning(f"覆盖前已备份原配置: {bak}")
+
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        
-        # 生成YAML内容
-        content = self._generate_content()
-        
-        # 写入文件
-        with open(output_path, "w", encoding="utf-8") as f:
-            f.write(content)
-        
-        print(f"已生成配置模板: {output_path}")
-        return output_path
-    
-    def _generate_content(self) -> str:
-        """生成YAML内容"""
-        lines = []
-        
-        # 添加文件头
-        lines.append(f"# {self.config_class.__name__} 配置文件")
-        lines.append(f"# 生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-        lines.append("# 使用 odp-gen-config 命令重新生成")
+        output_path.write_text(
+            self._generate_yaml(config_class, title), encoding="utf-8"
+        )
+        logger.info(f"配置文件已生成: {output_path}")
+        return True
+
+    def _generate_yaml(self, config_class, title: str | None = None) -> str:
+        try:
+            config = config_class()
+        except Exception:
+            config = config_class.model_construct()
+
+        lines: list[str] = []
+        display_title = title or config_class.__name__
+        lines.append(f"#{'=' * 78}")
+        lines.append(f"# {display_title}")
+        lines.append(
+            f"# 自动生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+        )
+        lines.append(f"# 编辑后保存; 重新生成(--overwrite)会覆盖并备份原文件.")
+        lines.append(f"#{'=' * 78}")
         lines.append("")
-        
-        # 获取字段分组
-        temp_instance = self.config_class()
-        field_groups = temp_instance.get_field_groups()
-        
-        # 按分组生成
-        for group_name, field_names in field_groups.items():
+
+        groups = config.get_field_groups()
+        for group_name, field_names in groups.items():
+            lines.append(f"#{'-' * 78}")
             lines.append(f"# {group_name}")
+            lines.append(f"#{'-' * 78}")
             lines.append("")
-            
-            for field_name in field_names:
-                field_info = self.config_class.model_fields.get(field_name)
-                if field_info is None:
-                    continue
-                
-                # 获取字段元数据
-                json_schema_extra = field_info.json_schema_extra or {}
-                yaml_comment = json_schema_extra.get("yaml_comment", "")
-                examples = json_schema_extra.get("examples", [])
-                tips = json_schema_extra.get("tips", [])
-                
-                # 添加注释
-                if yaml_comment:
-                    lines.append(f"# {yaml_comment}")
-                
+
+            for fname in field_names:
+                meta = config.get_field_metadata(fname)
+                lines.append(f"# {meta['yaml_comment']}")
+                examples = meta.get("examples", [])
                 if examples:
-                    for example in examples:
-                        lines.append(f"# 示例: {example}")
-                
+                    lines.append(
+                        f"# 示例: {', '.join(self._format_value(e) for e in examples)}"
+                    )
+                tips = meta.get("tips", [])
                 if tips:
-                    for tip in tips:
-                        lines.append(f"# 提示: {tip}")
-                
-                # 添加字段
-                value = _format_value(field_info.default)
-                if value:
-                    lines.append(f"{field_name}: {value}")
-                else:
-                    lines.append(f"{field_name}:")
-                
+                    lines.append("# 提示:")
+                    lines.extend(f"#   - {t}" for t in tips)
+                default_val = meta.get("default")
+                lines.append(f"{fname}: {self._format_value(default_val)}")
                 lines.append("")
-        
+
         return "\n".join(lines)
 
+    @staticmethod
+    def _format_value(value: Any) -> str:
+        if value is None:
+            return "null"
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, str):
+            if any(c in value for c in [":", "#", "[", "]", "{", "}"]):
+                return f'"{value}"'
+            return value
+        if isinstance(value, (list, tuple)):
+            if not value:
+                return "[]"
+            return f"[{', '.join(str(v) for v in value)}]"
+        return str(value)
 
-def main() -> int:
-    """CLI入口"""
+
+def main():
+    """odp-gen-config 命令入口."""
+    import argparse
+
     parser = argparse.ArgumentParser(
-        prog="odp-gen-config",
-        description="生成运行配置YAML模板",
+        prog="odp-gen-config", description="生成 YOLO 运行配置 YAML 模板"
     )
-    
     parser.add_argument(
-        "config_type",
-        choices=["train", "val", "infer"],
-        help="配置类型",
+        "name",
+        choices=list(CONFIG_REGISTRY),
+        help="配置名 (train/val/infer)",
     )
-    
+    parser.add_argument("-o", "--output", type=Path, default=None, help="输出路径")
     parser.add_argument(
-        "-o", "--output",
-        help="输出路径（默认: configs/runtime/{config_type}.yaml）",
+        "--overwrite", action="store_true", help="覆盖已有文件(默认不覆盖)"
     )
-    
     parser.add_argument(
-        "--overwrite",
-        action="store_true",
-        help="覆盖已有文件",
+        "--no-backup", action="store_true", help="覆盖时不备份(默认备份)"
     )
-    
     args = parser.parse_args()
-    
-    try:
-        # 获取配置类
-        config_class, description = get_config_entry(args.config_type)
-        
-        # 确定输出路径
-        if args.output:
-            output_path = Path(args.output)
-        else:
-            # 使用默认路径
-            from od_platform.common.paths import RUNTIME_CONFIGS_DIR
-            output_path = RUNTIME_CONFIGS_DIR / f"{args.config_type}.yaml"
-        
-        # 生成配置
-        generator = ConfigGenerator(config_class)
-        generator.generate(output_path, overwrite=args.overwrite)
-        
-        return 0
-        
-    except Exception as e:
-        print(f"错误: {e}", file=sys.stderr)
-        return 1
+
+    config_class, title = CONFIG_REGISTRY[args.name]
+    output_path = args.output or runtime_config_path(args.name)
+    ok = ConfigGenerator().generate(
+        config_class,
+        output_path,
+        overwrite=args.overwrite,
+        backup=not args.no_backup,
+        title=title,
+    )
+    print(
+        f"[OK] 已生成: {output_path}"
+        if ok
+        else f"[SKIP] 文件已存在, 未覆盖. 如需重新生成加 --overwrite(会自动备份).\n  路径: {output_path}"
+    )
 
 
 if __name__ == "__main__":
-    import sys
-    sys.exit(main())
+    main()
