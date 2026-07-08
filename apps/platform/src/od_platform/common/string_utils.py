@@ -181,6 +181,25 @@ def format_table_row(
     return " │ ".join(parts)
 
 
+def format_table_separator(widths: List[int], char: str = "-") -> str:
+    """
+    生成与表格列宽匹配的分隔线
+    
+    Args:
+        widths: 每列的显示宽度
+        char: 分隔符字符
+        
+    Returns:
+        分隔线字符串
+        
+    Example:
+        >>> format_table_separator([10, 5, 10])
+        '-------------------------'
+    """
+    total = sum(widths) + len(widths) - 1
+    return char * total
+
+
 def format_table(
     headers: List[str],
     rows: List[List[str]],

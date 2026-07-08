@@ -1,27 +1,6 @@
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
-
-[project]
-name = "odplatform"
-version = "0.1.0"
-description = "目标检测开发平台"
-readme = "README.md"
-license = "MIT"
-requires-python = ">=3.10"
-authors = [
-    { name = "ODPlatform Team" },
-]
-classifiers = [
-    "Development Status :: 3 - Alpha",
-    "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
-    "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
-    "Topic :: Scientific/Engineering :: Artificial Intelligence",
-]
+# 仓库根 pyproject.toml
+# 只放全仓共享的工具配置(ruff/mypy/pytest)
+# 本身不是包，没有 [build-system] 和 [project]
 
 [tool.pytest.ini_options]
 pythonpath = ["apps/platform/src"]

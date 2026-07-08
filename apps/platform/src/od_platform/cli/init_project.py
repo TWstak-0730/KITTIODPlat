@@ -3,9 +3,8 @@
 
 负责：
 1. 创建项目目录结构
-2. 初始化 .odp-workspace 标记文件
-3. 检查原始数据状态
-4. 显示环境信息
+2. 检查原始数据状态
+3. 显示环境信息
 
 退出码：
 - 0: 成功
@@ -15,167 +14,118 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import List
 
 from od_platform.common.paths import (
     ROOT_DIR,
-    WORKSPACE_MARKER,
-    DATA_RAW_DIR,
-    DATA_PROCESSED_DIR,
-    MODELS_PRETRAINED_DIR,
-    MODELS_TRAINED_DIR,
-    RUNS_DIR,
-    CONFIGS_DIR,
-    LOGGING_DIR,
+    RAW_DATA_DIR,
     get_dirs_to_initialize,
 )
+from od_platform.common.logging_utils import get_logger
+from od_platform.common.performance_utils import time_it
+from od_platform.common.system_utils import log_device_info
+from od_platform.common.string_utils import format_table_row, format_table_separator
+
+LINE_WIDTH: int = 60
+
+# 业务模块标准写法
+logger = logging.getLogger(__name__)
 
 
-def create_directories(dirs: List[Path]) -> tuple[int, List[str]]:
-    """
-    创建目录
-    
-    Args:
-        dirs: 要创建的目录列表
-        
-    Returns:
-        (成功创建的数量, 错误信息列表)
-    """
-    created = 0
-    errors = []
-    
-    for dir_path in dirs:
-        try:
-            dir_path.mkdir(parents=True, exist_ok=True)
-            created += 1
-        except Exception as e:
-            errors.append(f"Failed to create {dir_path}: {e}")
-    
-    return created, errors
+def _check_raw_data_status() -> List[str]:
+    """检查 raw 数据目录的状态"""
+    raw_status: List[str] = []
+    rel_raw = RAW_DATA_DIR.relative_to(ROOT_DIR)
 
-
-def create_workspace_marker() -> tuple[bool, Optional[str]]:
-    """
-    创建 .odp-workspace 标记文件
-    
-    Returns:
-        (是否成功, 错误信息)
-    """
-    marker_path = ROOT_DIR / WORKSPACE_MARKER
-    try:
-        marker_path.touch(exist_ok=True)
-        return True, None
-    except Exception as e:
-        return False, str(e)
-
-
-def check_raw_data_status() -> dict:
-    """
-    检查原始数据目录状态
-    
-    Returns:
-        包含状态信息的字典
-    """
-    status = {
-        "exists": DATA_RAW_DIR.exists(),
-        "is_empty": True,
-        "contents": [],
-    }
-    
-    if status["exists"]:
-        try:
-            contents = list(DATA_RAW_DIR.iterdir())
-            # 过滤掉 .gitkeep 等隐藏文件
-            visible_contents = [c for c in contents if not c.name.startswith(".")]
-            status["is_empty"] = len(visible_contents) == 0
-            status["contents"] = [c.name for c in visible_contents[:10]]  # 最多显示10个
-        except Exception:
-            pass
-    
-    return status
-
-
-def show_environment_info() -> None:
-    """显示环境信息"""
-    from od_platform.common.system_utils import log_device_info
-    from od_platform.common.logging_utils import get_logger
-    
-    logger = get_logger("odp-init")
-    log_device_info(logger)
-
-
-def initialize_project(
-    skip_env_check: bool = False,
-    verbose: bool = False,
-) -> int:
-    """
-    初始化项目
-    
-    Args:
-        skip_env_check: 是否跳过环境检查
-        verbose: 是否显示详细信息
-        
-    Returns:
-        退出码（0=成功，1=失败）
-    """
-    from od_platform.common.logging_utils import get_logger, setup_root_logger
-    
-    # 设置日志
-    setup_root_logger()
-    logger = get_logger("odp-init")
-    
-    logger.info("=" * 60)
-    logger.info("ODPlatform 项目初始化")
-    logger.info("=" * 60)
-    
-    # 1. 创建目录
-    logger.info("Creating directories...")
-    dirs_to_create = get_dirs_to_initialize()
-    created, errors = create_directories(dirs_to_create)
-    
-    if errors:
-        for error in errors:
-            logger.error(error)
-        return 1
-    
-    logger.info(f"Created {created} directories")
-    
-    # 2. 创建 workspace marker
-    logger.info("Creating workspace marker...")
-    marker_ok, marker_error = create_workspace_marker()
-    
-    if not marker_ok:
-        logger.error(f"Failed to create workspace marker: {marker_error}")
-        return 1
-    
-    logger.info(f"Workspace marker created at: {ROOT_DIR / WORKSPACE_MARKER}")
-    
-    # 3. 检查原始数据状态
-    logger.info("Checking raw data status...")
-    raw_status = check_raw_data_status()
-    
-    if raw_status["exists"]:
-        if raw_status["is_empty"]:
-            logger.info("Raw data directory exists but is empty")
-        else:
-            logger.info(f"Raw data directory contains: {raw_status['contents']}")
+    if not RAW_DATA_DIR.exists():
+        logger.warning(
+            f"原始数据集根目录不存在: {RAW_DATA_DIR}\n"
+            f"请在该目录下创建以「数据集名称」命名的文件夹。"
+        )
+        raw_status.append(f"{rel_raw} 不存在 → 请创建并放入数据集")
+    elif not any(RAW_DATA_DIR.iterdir()):
+        logger.warning(
+            f"原始数据集根目录为空: {RAW_DATA_DIR}\n"
+            f"预期结构:\n"
+            f"  {rel_raw}/<数据集名>/\n"
+            f"  ├── images/\n"
+            f"  └── annotations/"
+        )
+        raw_status.append(f"{rel_raw} 为空 → 请放入至少一个数据集")
     else:
-        logger.warning("Raw data directory does not exist")
-    
-    # 4. 显示环境信息
-    if not skip_env_check:
-        logger.info("Gathering environment info...")
-        show_environment_info()
-    
+        sub_dirs = [p for p in RAW_DATA_DIR.iterdir() if p.is_dir()]
+        logger.info(f"原始数据集根目录就绪,检测到 {len(sub_dirs)} 个数据集文件夹")
+        raw_status.append(f"{rel_raw} 就绪(包含 {len(sub_dirs)} 个数据集)")
+        for sub in sorted(sub_dirs):
+            raw_status.append(f"  • {sub.name}")
+    return raw_status
+
+
+@time_it(iterations=1, name="项目初始化")
+def initialize_project() -> None:
+    """初始化项目核心目录 + 检查原始数据状态。
+
+    本函数是 CLI 入口——负责装配根 logger 的 handler。
+    装完之后, 整个进程里所有 getLogger(__name__) 都通过冒泡机制使用这套 handler。
+    """
+    # CLI 入口装配 handler (整个进程只装一次, get_logger 内部有幂等保护)
+    get_logger(
+        base_path=ROOT_DIR / "logging",
+        log_type="init_project",
+        temp_log=False,
+    )
+
+    logger.info("开始初始化项目核心目录".center(LINE_WIDTH, '='))
+    logger.info(f"项目核心目录为: {ROOT_DIR}")
+
+    # 1. 打印环境快照——log_device_info 默认会用 system_utils 自己的 logger,
+    #    通过冒泡同样到根 logger 的 handler, 一切自然
+    log_device_info()
+
+    # 2. 创建项目核心目录
+    logger.info("检查并创建项目核心目录".center(LINE_WIDTH, '='))
+
+    created: List[Path] = []
+    existed: List[Path] = []
+
+    for d in get_dirs_to_initialize():
+        rel = d.relative_to(ROOT_DIR)
+        if not d.exists():
+            try:
+                d.mkdir(parents=True, exist_ok=True)
+                logger.info(f"成功创建: {rel}")
+                created.append(d)
+            except OSError as e:
+                logger.error(f"创建失败 {rel}: {e}")
+                raise SystemExit(1) from e
+        else:
+            logger.info(f"目录已存在: {rel}")
+            existed.append(d)
+
+    # 3. 打印汇总表格
+    widths = [30, 15]
+    aligns = ['left', 'right']
+    logger.info("初始化汇总".center(LINE_WIDTH, '='))
+    logger.info(format_table_row(['目录', '状态'], widths, aligns))
+    logger.info(format_table_separator(widths))
+    for d in created:
+        logger.info(format_table_row([str(d.relative_to(ROOT_DIR)), '新建'], widths, aligns))
+    for d in existed:
+        logger.info(format_table_row([str(d.relative_to(ROOT_DIR)), '已存在'], widths, aligns))
+    logger.info("=" * LINE_WIDTH)
+
+    # 4. 检查原始数据状态
+    logger.info("检查原始数据状态".center(LINE_WIDTH, '='))
+    _check_raw_data_status()
+    logger.info("=" * LINE_WIDTH)
+
     # 5. 完成
-    logger.info("=" * 60)
-    logger.info("Project initialized successfully!")
-    logger.info(f"Project root: {ROOT_DIR}")
-    logger.info("=" * 60)
-    
-    return 0
+    logger.info("项目初始化完成!".center(LINE_WIDTH, '='))
+    logger.info(f"项目根目录: {ROOT_DIR}")
+    logger.info("=" * LINE_WIDTH)
 
 
 def main() -> int:
@@ -200,10 +150,8 @@ def main() -> int:
     args = parser.parse_args()
     
     try:
-        return initialize_project(
-            skip_env_check=args.skip_env_check,
-            verbose=args.verbose,
-        )
+        initialize_project()
+        return 0
     except KeyboardInterrupt:
         print("\nInterrupted by user")
         return 130

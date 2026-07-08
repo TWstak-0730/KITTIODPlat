@@ -1,101 +1,81 @@
-# Byte-compiled / optimized / DLL files
+# ============================================================
+# Python
+# ============================================================
 __pycache__/
 *.py[cod]
 *$py.class
-
-# C extensions
 *.so
-
-# Distribution / packaging
 .Python
 build/
 develop-eggs/
 dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
 *.egg-info/
-.installed.cfg
-*.egg
+.eggs/
 
-# PyInstaller
-*.manifest
-*.spec
-
-# Installer logs
-pip-log.txt
-pip-delete-this-directory.txt
-
-# Unit test / coverage reports
-htmlcov/
-.tox/
-.nox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-*.py,cover
-.hypothesis/
-.pytest_cache/
-
-# Translations
-*.mo
-*.pot
-
-# Environments
-.env
-.venv
-env/
+# ============================================================
+# 虚拟环境
+# ============================================================
 venv/
+env/
+.venv/
 ENV/
-env.bak/
-venv.bak/
 
-# IDE
-.vscode/
+# ============================================================
+# IDE / 编辑器
+# ============================================================
 .idea/
+.vscode/
 *.swp
-*.swo
 *~
 
-# OS
+# ============================================================
+# 操作系统
+# ============================================================
 .DS_Store
 Thumbs.db
 
-# Logs
-*.log
-logs/
-
-# Data (raw is tracked, processed is not)
-data/processed/
-data/raw/*
-!data/raw/.gitkeep
-
-# Models
-models/pretrained/*
-!models/pretrained/.gitkeep
-models/trained/*
-!models/trained/.gitkeep
-
-# Runs
-runs/*
-!runs/.gitkeep
-
-# Configs
-configs/*
-!configs/.gitkeep
-
-# Temporary files
-*.tmp
-*.temp
+# ============================================================
+# 测试 / 覆盖率
+# ============================================================
 .pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
 .mypy_cache/
 .ruff_cache/
+
+# ============================================================
+# ODPlatform 专属(Stage 1 Monorepo 路径)
+# ============================================================
+
+# 数据集不进 git(走外部存储或 Git LFS)
+data/raw/
+data/processed/
+!data/README.md
+!data/.gitkeep
+
+# 模型权重不进 git
+models/pretrained/*.pt
+models/trained/*.pt
+models/trained/*/
+!models/pretrained/README.md
+!models/trained/README.md
+
+# 训练运行结果(每次自动产生新目录)
+runs/*
+!runs/README.md
+
+# 端私有日志(运行时产生,各机器不同)
+apps/platform/logging/
+*.log
+
+# 临时文件
+tmp/
+temp/
+
+# ============================================================
+# 大文件 / 二进制
+# ============================================================
+*.pkl
+*.h5
+*.npz
