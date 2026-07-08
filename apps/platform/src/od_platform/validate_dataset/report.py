@@ -26,17 +26,10 @@ class ValidationReport:
         if not self.check_results:
             return CheckSeverity.PASS
         
-        # 按严重级别排序：ERROR > WARNING > INFO > PASS
-        severity_order = {
-            CheckSeverity.ERROR: 0,
-            CheckSeverity.WARNING: 1,
-            CheckSeverity.INFO: 2,
-            CheckSeverity.PASS: 3,
-        }
-        
+        # 使用 CheckSeverity.rank() 排序
         worst = CheckSeverity.PASS
         for result in self.check_results:
-            if severity_order.get(result.severity, 3) < severity_order.get(worst, 3):
+            if CheckSeverity.rank(result.severity) < CheckSeverity.rank(worst):
                 worst = result.severity
         
         return worst

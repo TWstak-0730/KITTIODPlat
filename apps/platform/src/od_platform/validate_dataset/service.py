@@ -17,6 +17,7 @@ from od_platform.validate_dataset.registry import (
 )
 from od_platform.validate_dataset.snapshot import build_snapshot, DatasetSnapshot
 from od_platform.validate_dataset.report import ValidationReport
+from od_platform.validate_dataset.render import render_to_logger
 
 logger = logging.getLogger(__name__)
 
@@ -120,5 +121,8 @@ def validate_dataset(
     counts = report.counts
     logger.info(f"验证完成: ERROR={counts.get('ERROR', 0)}, WARNING={counts.get('WARNING', 0)}, INFO={counts.get('INFO', 0)}, PASS={counts.get('PASS', 0)}")
     logger.info(f"整体级别: {report.overall_severity}, 退出码: {report.exit_code}")
+    
+    # 渲染报告
+    render_to_logger(report)
     
     return report

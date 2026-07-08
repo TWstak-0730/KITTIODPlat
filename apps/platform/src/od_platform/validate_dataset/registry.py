@@ -26,6 +26,13 @@ class CheckSeverity:
     WARNING = "WARNING"  # 关注级
     INFO = "INFO"        # 告知级
     PASS = "PASS"        # 通过
+    
+    _RANKS = {"ERROR": 0, "WARNING": 1, "INFO": 2, "PASS": 3}
+    
+    @classmethod
+    def rank(cls, severity: str) -> int:
+        """获取严重级别的排序值"""
+        return cls._RANKS.get(severity, 3)
 
 
 @dataclass

@@ -11,6 +11,7 @@ from od_platform.validate_dataset.registry import (
 )
 from od_platform.validate_dataset.report import ValidationReport
 from od_platform.validate_dataset.service import validate_dataset
+from od_platform.validate_dataset.render import render_to_logger
 
 __all__ = [
     "CheckResult",
@@ -18,4 +19,5 @@ __all__ = [
     "ValidationOptions",
     "ValidationReport",
     "validate_dataset",
+    "render_to_logger",
 ]
