@@ -58,6 +58,7 @@ def _auto_detect_device() -> str:
     
     return "cpu"
 
+
 _PREDICT_KEYS: tuple[str, ...] = (
     "conf",
     "iou",
@@ -180,17 +181,28 @@ class InferService:
             model = YOLO(str(model_path))
             class_names: list[str] = [str(name) for name in model.names.values()]
             
-            # 6. 准备输出目录
-            run_name = config.experiment_name or config.name or "predict"
-            if actual_output_dir is None:
-                actual_output_dir = _resolve_output_dir(
-                    RUNS_DIR / f"{config.task}_infer",
-                    run_name,
-                    exist_ok=bool(getattr(config, "exist_ok", False)),
-                )
-            logger.info("输出目录: %s", actual_output_dir)
+            # 6. 判断是否为摄像头输入
+            source_str = str(raw_source)
+            is_camera = source_str.isdigit() or source_str.startswith(("rtsp://", "http://"))
             
-            # 7. 准备推理参数
+            # 摄像头输入默认不保存，只显示
+            if is_camera:
+                save = False
+                show = True
+                logger.info("摄像头输入模式：实时显示，不保存图片")
+            
+            # 7. 准备输出目录（非摄像头模式）
+            if not is_camera:
+                run_name = config.experiment_name or config.name or "predict"
+                if actual_output_dir is None:
+                    actual_output_dir = _resolve_output_dir(
+                        RUNS_DIR / f"{config.task}_infer",
+                        run_name,
+                        exist_ok=bool(getattr(config, "exist_ok", False)),
+                    )
+                logger.info("输出目录: %s", actual_output_dir)
+            
+            # 8. 准备推理参数
             predict_kwargs = {
                 key: getattr(config, key)
                 for key in _PREDICT_KEYS
@@ -198,14 +210,21 @@ class InferService:
             }
             predict_kwargs["verbose"] = False
             
-            # 8. 执行推理
+            # 9. 执行推理
             from od_platform.frame_source import create_frame_source
+            import cv2
             
             stats = InferStats()
             source = create_frame_source(str(raw_source))
             
+            # 创建显示窗口（如果需要）
+            if show:
+                window_name = "ODPlatform - YOLO Inference"
+                cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+                cv2.resizeWindow(window_name, 800, 600)
+                logger.info("显示窗口已创建，按 'q' 键退出")
+            
             with source:
-                all_results = []
                 all_images = []
                 
                 for frame in source:
@@ -216,29 +235,61 @@ class InferService:
                     all_images.append(frame.image)
                     stats.frames += 1
                     
-                    # 批量推理
-                    if len(all_images) >= 16 or source.get_source_type() == "image":
-                        results = model(all_images, **predict_kwargs)
+                    # 单帧推理（摄像头模式）或批量推理
+                    if source.get_source_type() == "camera" or source.get_source_type() == "video":
+                        # 实时模式：单帧推理
+                        results = model([frame.image], **predict_kwargs)
+                        result = results[0]
                         
-                        for i, result in enumerate(results):
-                            boxes = result.boxes
-                            if boxes is not None:
-                                count = len(boxes)
-                                stats.detections += count
-                                
-                                # 统计类别
-                                for cls_id in boxes.cls.int().cpu().tolist():
-                                    cls_name = class_names[cls_id] if cls_id < len(class_names) else f"class_{cls_id}"
-                                    stats.per_class[cls_name] = stats.per_class.get(cls_name, 0) + 1
+                        boxes = result.boxes
+                        if boxes is not None:
+                            count = len(boxes)
+                            stats.detections += count
                             
-                            # 保存结果
-                            if save:
-                                save_path = actual_output_dir / f"result_{stats.frames - len(all_images) + i:06d}.jpg"
-                                annotated = result.plot()
-                                import cv2
-                                cv2.imwrite(str(save_path), annotated)
+                            # 统计类别
+                            for cls_id in boxes.cls.int().cpu().tolist():
+                                cls_name = class_names[cls_id] if cls_id < len(class_names) else f"class_{cls_id}"
+                                stats.per_class[cls_name] = stats.per_class.get(cls_name, 0) + 1
                         
-                        all_images = []
+                        # 实时显示
+                        if show:
+                            annotated = result.plot()
+                            cv2.imshow(window_name, annotated)
+                            
+                            # 按'q'键退出
+                            if cv2.waitKey(1) & 0xFF == ord('q'):
+                                logger.info("用户按 'q' 键退出")
+                                break
+                        
+                        # 保存结果（非摄像头模式）
+                        if save and actual_output_dir:
+                            save_path = actual_output_dir / f"result_{stats.frames:06d}.jpg"
+                            annotated = result.plot()
+                            cv2.imwrite(str(save_path), annotated)
+                    
+                    else:
+                        # 图片模式：批量推理
+                        if len(all_images) >= 16:
+                            results = model(all_images, **predict_kwargs)
+                            
+                            for i, result in enumerate(results):
+                                boxes = result.boxes
+                                if boxes is not None:
+                                    count = len(boxes)
+                                    stats.detections += count
+                                    
+                                    # 统计类别
+                                    for cls_id in boxes.cls.int().cpu().tolist():
+                                        cls_name = class_names[cls_id] if cls_id < len(class_names) else f"class_{cls_id}"
+                                        stats.per_class[cls_name] = stats.per_class.get(cls_name, 0) + 1
+                                
+                                # 保存结果
+                                if save and actual_output_dir:
+                                    save_path = actual_output_dir / f"result_{stats.frames - len(all_images) + i:06d}.jpg"
+                                    annotated = result.plot()
+                                    cv2.imwrite(str(save_path), annotated)
+                            
+                            all_images = []
             
             # 处理剩余图片
             if all_images:
@@ -253,45 +304,51 @@ class InferService:
                             cls_name = class_names[cls_id] if cls_id < len(class_names) else f"class_{cls_id}"
                             stats.per_class[cls_name] = stats.per_class.get(cls_name, 0) + 1
                     
-                    if save:
+                    if save and actual_output_dir:
                         save_path = actual_output_dir / f"result_{stats.frames - len(all_images) + i:06d}.jpg"
                         annotated = result.plot()
-                        import cv2
                         cv2.imwrite(str(save_path), annotated)
             
-            # 9. 记录统计
+            # 关闭显示窗口
+            if show:
+                cv2.destroyAllWindows()
+            
+            # 10. 记录统计
             stats.infer_time_sec = time.time() - start.timestamp()
             logger.info("=" * 60)
             logger.info("推理完成")
             logger.info("=" * 60)
             log_infer_stats(stats)
             
-            # 10. 写审计快照
-            audit_path = actual_output_dir / "odp_audit.json"
-            try:
-                audit_payload = {
-                    "mode": "infer",
-                    "config": config.to_audit_snapshot(),
-                    "stats": stats.to_dict(),
-                    "result_summary": {
-                        "output_dir": str(actual_output_dir),
-                        "saved": save,
-                        "infer_time_sec": (datetime.now() - start).total_seconds(),
-                    },
-                }
-                audit_path.write_text(
-                    json.dumps(audit_payload, ensure_ascii=False, indent=2, default=str),
-                    encoding="utf-8",
-                )
-                logger.info("审计快照: %s", audit_path)
-            except OSError as exc:
-                logger.warning("写审计快照失败: %s", exc)
-                audit_path = None
+            # 11. 写审计快照（非摄像头模式）
+            audit_path = None
+            if actual_output_dir:
+                audit_path = actual_output_dir / "odp_audit.json"
+                try:
+                    audit_payload = {
+                        "mode": "infer",
+                        "config": config.to_audit_snapshot(),
+                        "stats": stats.to_dict(),
+                        "result_summary": {
+                            "output_dir": str(actual_output_dir),
+                            "saved": save,
+                            "infer_time_sec": (datetime.now() - start).total_seconds(),
+                        },
+                    }
+                    audit_path.write_text(
+                        json.dumps(audit_payload, ensure_ascii=False, indent=2, default=str),
+                        encoding="utf-8",
+                    )
+                    logger.info("审计快照: %s", audit_path)
+                except OSError as exc:
+                    logger.warning("写审计快照失败: %s", exc)
+                    audit_path = None
             
             infer_time = (datetime.now() - start).total_seconds()
             logger.info("=" * 60)
             logger.info("推理总耗时: %.2f 秒", infer_time)
-            logger.info("输出目录: %s", actual_output_dir)
+            if actual_output_dir:
+                logger.info("输出目录: %s", actual_output_dir)
             logger.info("=" * 60)
             
             return InferResult(
@@ -306,6 +363,14 @@ class InferService:
         except Exception as exc:
             logger.error("推理失败: %s", exc, exc_info=True)
             infer_time = (datetime.now() - start).total_seconds()
+            
+            # 关闭显示窗口
+            try:
+                import cv2
+                cv2.destroyAllWindows()
+            except:
+                pass
+            
             return InferResult(
                 success=False,
                 output_dir=actual_output_dir or Path("unknown"),
