@@ -1,0 +1,57 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "odplatform"
+version = "0.1.0"
+description = "目标检测开发平台"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [
+    { name = "ODPlatform Team" },
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["apps/platform/src"]
+testpaths = ["tests", "apps/platform/tests"]
+addopts = "--basetemp=.pytest_basetemp"
+cache_dir = ".pytest_cache"
+markers = [
+    "unit: fast unit tests",
+    "integration: cross-module or cross-app integration tests",
+    "slow: tests that are intentionally slower than normal unit tests",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "C4", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["od_platform"]
+
+[tool.mypy]
+python_version = "3.10"
+packages = ["od_platform"]
+mypy_path = ["apps/platform/src"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[[tool.mypy.overrides]]
+module = ["psutil", "ultralytics", "cv2", "PIL", "matplotlib", "numpy"]
+ignore_missing_imports = true
