@@ -96,6 +96,8 @@ def build_snapshot(yaml_path: Path, task_type: str | None = None) -> DatasetSnap
     
     # 扫描各划分
     splits = {}
+    annotations_config = yaml_data.get("annotations", {})
+    
     for split_name in ["train", "val", "test"]:
         split_path = yaml_data.get(split_name)
         if split_path is None:
@@ -109,7 +111,14 @@ def build_snapshot(yaml_path: Path, task_type: str | None = None) -> DatasetSnap
         else:
             continue
         
-        stats = _scan_split(split_dir, split_name, class_names)
+        # 解析标签目录
+        annotations_path = annotations_config.get(split_name)
+        if annotations_path:
+            labels_dir = data_root / annotations_path
+        else:
+            labels_dir = None
+        
+        stats = _scan_split(split_dir, split_name, class_names, data_root, labels_dir)
         splits[split_name] = stats
     
     return DatasetSnapshot(
@@ -123,7 +132,7 @@ def build_snapshot(yaml_path: Path, task_type: str | None = None) -> DatasetSnap
     )
 
 
-def _scan_split(split_dir: Path, split_name: str, class_names: list[str]) -> SplitStats:
+def _scan_split(split_dir: Path, split_name: str, class_names: list[str], data_root: Path | None = None, labels_dir: Path | None = None) -> SplitStats:
     """扫描单个划分"""
     images = []
     labels = []
@@ -138,18 +147,27 @@ def _scan_split(split_dir: Path, split_name: str, class_names: list[str]) -> Spl
             if img_path.suffix.lower() in image_exts:
                 images.append(str(img_path.relative_to(split_dir)))
     
-    # 扫描标签
-    labels_dir = split_dir.parent / "labels" / split_name if (split_dir.parent / "labels").exists() else split_dir
-    
-    # 尝试多种标签目录结构
-    for candidate in [
-        split_dir.parent / "labels" / split_name,
-        split_dir / "labels",
-        split_dir.parent / split_name / "labels",
-    ]:
-        if candidate.exists() and candidate.is_dir():
-            labels_dir = candidate
-            break
+    # 扫描标签 - 使用指定的标签目录或尝试多种目录结构
+    if labels_dir is None:
+        if data_root is None:
+            data_root = split_dir.parent.parent
+        
+        label_dirs_to_try = [
+            split_dir.parent / "labels" / split_name,
+            data_root / "annotations" / split_name,
+            data_root / "annotations",
+            split_dir,
+        ]
+        
+        for candidate in label_dirs_to_try:
+            if candidate.exists() and candidate.is_dir():
+                # 检查是否有txt文件
+                txt_files = list(candidate.glob("*.txt"))
+                if txt_files:
+                    labels_dir = candidate
+                    break
+        else:
+            labels_dir = split_dir
     
     if labels_dir.exists():
         for lbl_path in labels_dir.rglob("*.txt"):
