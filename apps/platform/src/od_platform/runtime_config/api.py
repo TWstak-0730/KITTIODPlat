@@ -12,7 +12,7 @@ from typing import Any
 from od_platform.runtime_config.train import YOLOTrainConfig
 from od_platform.runtime_config.val import YOLOValConfig
 from od_platform.runtime_config.infer import YOLOInferConfig
-from od_platform.runtime_config.loaders import YAMLLoader, CLILoader, drop_none
+from od_platform.runtime_config.loaders import YAMLLoader, CLILoader
 from od_platform.runtime_config.merger import ConfigMerger, ConfigSource
 
 
@@ -20,7 +20,8 @@ def _build_config(
     config_class: type,
     yaml_path: Path | None = None,
     cli_args: Any = None,
-) -> tuple[Any, dict]:
+    dry_run: bool = False,
+) -> tuple[Any, ConfigMerger]:
     """
     构建配置
     
@@ -28,10 +29,12 @@ def _build_config(
         config_class: 配置类
         yaml_path: YAML配置文件路径
         cli_args: CLI参数
+        dry_run: 是否为预览模式
         
     Returns:
-        (配置实例, 元数据)
+        (配置实例或None, 合并器)
     """
+    merger = ConfigMerger()
     sources = []
     
     # 加载YAML配置
@@ -49,34 +52,43 @@ def _build_config(
         if cli_dict:
             sources.append((ConfigSource.CLI, cli_dict))
     
-    # 合并配置
+    if dry_run:
+        # 预览模式：返回合并后的字典
+        merged = merger.preview(config_class, sources)
+        return None, merger
+    
+    # 正常模式：合并配置
     if sources:
-        return ConfigMerger.merge(config_class, sources)
+        config, metadata = merger.merge(config_class, sources)
+        return config, merger
     else:
         # 只使用默认值
         config = config_class()
-        return config, {}
+        return config, merger
 
 
 def build_train_config(
     yaml_path: Path | None = None,
     cli_args: Any = None,
-) -> tuple[YOLOTrainConfig, dict]:
+    dry_run: bool = False,
+) -> tuple[YOLOTrainConfig | None, ConfigMerger]:
     """构建训练配置"""
-    return _build_config(YOLOTrainConfig, yaml_path, cli_args)
+    return _build_config(YOLOTrainConfig, yaml_path, cli_args, dry_run)
 
 
 def build_val_config(
     yaml_path: Path | None = None,
     cli_args: Any = None,
-) -> tuple[YOLOValConfig, dict]:
+    dry_run: bool = False,
+) -> tuple[YOLOValConfig | None, ConfigMerger]:
     """构建验证配置"""
-    return _build_config(YOLOValConfig, yaml_path, cli_args)
+    return _build_config(YOLOValConfig, yaml_path, cli_args, dry_run)
 
 
 def build_infer_config(
     yaml_path: Path | None = None,
     cli_args: Any = None,
-) -> tuple[YOLOInferConfig, dict]:
+    dry_run: bool = False,
+) -> tuple[YOLOInferConfig | None, ConfigMerger]:
     """构建推理配置"""
-    return _build_config(YOLOInferConfig, yaml_path, cli_args)
+    return _build_config(YOLOInferConfig, yaml_path, cli_args, dry_run)
