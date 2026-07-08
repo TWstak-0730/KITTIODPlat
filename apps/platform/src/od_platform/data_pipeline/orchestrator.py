@@ -60,7 +60,7 @@ class DatasetPipeline:
     def run(self) -> DatasetPipelineResult:
         """执行流水线"""
         # 1. 校验原始目录
-        raw_dir = paths.dataset_raw_dir(self.dataset)
+        raw_dir = paths.RAW_DATA_DIR / self.dataset
         if not raw_dir.exists():
             raise FileNotFoundError(f"原始数据集不存在: {raw_dir}")
         
