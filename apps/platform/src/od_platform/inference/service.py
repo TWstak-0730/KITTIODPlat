@@ -32,6 +32,32 @@ from od_platform.runtime_config import build_infer_config
 
 logger = logging.getLogger(__name__)
 
+
+def _auto_detect_device() -> str:
+    """
+    自动检测最优设备
+    
+    优先级：CUDA > MPS > CPU
+    
+    Returns:
+        设备字符串
+    """
+    try:
+        import torch
+        if torch.cuda.is_available():
+            return "0"  # 使用第一个CUDA设备
+    except ImportError:
+        pass
+    
+    try:
+        import torch
+        if hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+            return "mps"
+    except ImportError:
+        pass
+    
+    return "cpu"
+
 _PREDICT_KEYS: tuple[str, ...] = (
     "conf",
     "iou",
@@ -119,6 +145,11 @@ class InferService:
             
             if config is None:
                 raise RuntimeError("dry_run 推理配置不会执行推理")
+            
+            # 自动检测设备（如果未指定）
+            if config.device is None:
+                config.device = _auto_detect_device()
+                logger.info("自动检测设备: %s", config.device)
             
             logger.info("=" * 60)
             logger.info("开始 YOLO 推理 (task=%s)", config.task)
