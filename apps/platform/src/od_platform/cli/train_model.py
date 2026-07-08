@@ -88,6 +88,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     
     parser.add_argument(
+        "--fail-on-warning",
+        action="store_true",
+        help="数据校验WARNING时阻塞训练",
+    )
+    
+    parser.add_argument(
         "--no-archive",
         action="store_true",
         help="不归档权重到models/trained/",
@@ -140,29 +146,27 @@ def main() -> int:
             experiment_name=args.experiment_name,
         )
         
-        from od_platform.runtime_config import build_train_config
-        config, _ = build_train_config(
+        # 执行训练
+        from od_platform.training import train_yolo
+        result = train_yolo(
             yaml_path=args.config,
             cli_args=cli_args,
-        )
-        
-        # dry-run模式
-        if args.dry_run:
-            from od_platform.common.config_log import log_effective_config
-            log_effective_config(config, logging.getLogger(__name__))
-            print("Dry-run 模式，不执行训练")
-            return 0
-        
-        # 执行训练
-        from od_platform.training import TrainService
-        service = TrainService()
-        result = service.train(
-            config,
+            dry_run=args.dry_run,
             skip_validate=args.skip_validate,
+            fail_on_warning=args.fail_on_warning,
             archive=not args.no_archive,
         )
         
         if result.success:
+            if result.metrics:
+                print("\n" + "=" * 60)
+                print("训练结果:")
+                print("=" * 60)
+                print(f"  mAP50:    {result.metrics.mAP50:.4f}")
+                print(f"  mAP50-95: {result.metrics.mAP50_95:.4f}")
+                print(f"  Precision: {result.metrics.precision:.4f}")
+                print(f"  Recall:    {result.metrics.recall:.4f}")
+                print("=" * 60)
             return 0
         else:
             print(f"训练失败: {result.error}", file=sys.stderr)
