@@ -6,27 +6,48 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+
+
+@dataclass
+class ClassStat:
+    """单个类别的统计信息"""
+    name: str
+    image_count: int = 0
+    box_count: int = 0
+    
+    @property
+    def image_pct(self) -> float:
+        """图片占比"""
+        return 0.0  # 由外部计算
+    
+    @property
+    def box_pct(self) -> float:
+        """框数占比"""
+        return 0.0  # 由外部计算
 
 
 @dataclass
 class ClassBalanceReport:
     """类别平衡报告"""
     classes: list[str]
-    train_counts: dict[str, int] = field(default_factory=dict)
-    val_counts: dict[str, int] = field(default_factory=dict)
-    test_counts: dict[str, int] = field(default_factory=dict)
+    class_stats: dict[str, ClassStat] = field(default_factory=dict)
+    total_images: int = 0
+    total_boxes: int = 0
     
     @property
-    def total_per_class(self) -> dict[str, int]:
-        """每个类的总数"""
-        result = {}
-        for cls in self.classes:
-            result[cls] = (
-                self.train_counts.get(cls, 0)
-                + self.val_counts.get(cls, 0)
-                + self.test_counts.get(cls, 0)
-            )
-        return result
+    def imbalance_ratio(self) -> float:
+        """失衡比"""
+        if not self.class_stats:
+            return 1.0
+        
+        counts = [s.image_count for s in self.class_stats.values() if s.image_count > 0]
+        if not counts:
+            return 1.0
+        
+        max_count = max(counts)
+        min_count = min(counts)
+        return max_count / min_count if min_count > 0 else float('inf')
 
 
 def analyze_class_balance(
@@ -49,14 +70,20 @@ def analyze_class_balance(
     """
     report = ClassBalanceReport(classes=classes)
     
-    # 统计每个类的图片数
+    # 统计每个类的图片数和框数
     for img_key, labels in labels_per_image.items():
         for label in labels:
             if label in classes:
-                # 简化：假设均匀分布
-                report.train_counts[label] = report.train_counts.get(label, 0) + 1
-                report.val_counts[label] = report.val_counts.get(label, 0) + 1
-                report.test_counts[label] = report.test_counts.get(label, 0) + 1
+                if label not in report.class_stats:
+                    report.class_stats[label] = ClassStat(name=label)
+                
+                report.class_stats[label].image_count += 1
+                # 框数假设为1（简化计算）
+                report.class_stats[label].box_count += 1
+    
+    # 计算总数
+    report.total_images = sum(s.image_count for s in report.class_stats.values())
+    report.total_boxes = sum(s.box_count for s in report.class_stats.values())
     
     return report
 
@@ -77,15 +104,38 @@ def render_balance_report(report: ClassBalanceReport, source_format: str = "") -
     lines.append(("类别平衡报告", False))
     lines.append(("-" * 40, False))
     
-    total = report.total_per_class
-    max_count = max(total.values()) if total else 1
+    if not report.class_stats:
+        lines.append(("无类别数据", False))
+        return lines
     
-    for cls in report.classes:
-        count = total.get(cls, 0)
-        ratio = count / max_count if max_count > 0 else 0
-        warning = ratio < 0.5  # 少于50%视为不平衡
+    # 计算最大值
+    max_image_count = max(s.image_count for s in report.class_stats.values()) if report.class_stats else 1
+    
+    for cls_name, stats in sorted(report.class_stats.items()):
+        image_ratio = stats.image_count / max_image_count if max_image_count > 0 else 0
         
-        status = "⚠️" if warning else "✓"
-        lines.append((f"{status} {cls}: {count} 张图片", warning))
+        # 判断是否不平衡
+        if image_ratio < 0.1:
+            status = "⚠️ 严重不足"
+            warning = True
+        elif image_ratio < 0.3:
+            status = "⚠️ 偏少"
+            warning = True
+        elif image_ratio < 0.5:
+            status = "ℹ️ 轻度失衡"
+            warning = False
+        else:
+            status = "✓ 正常"
+            warning = False
+        
+        lines.append((
+            f"{status} {cls_name}: {stats.image_count} 张图片, {stats.box_count} 个框",
+            warning
+        ))
+    
+    # 失衡比
+    if report.imbalance_ratio >= 10:
+        lines.append(("", False))
+        lines.append((f"⚠️ 整体失衡比: {report.imbalance_ratio:.1f}x", True))
     
     return lines

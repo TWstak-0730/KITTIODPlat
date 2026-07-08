@@ -8,16 +8,15 @@ task: detect
 experiment_name: homeobjects_test
 
 # 训练控制
-epochs: 10
-batch: 16
+epochs: 5
+batch: 8
 imgsz: 640
+workers: 4
 
 # 优化器配置
 optimizer: auto
 lr0: 0.01
 lrf: 0.01
-momentum: 0.937
-weight_decay: 0.0005
 
 # 输出配置
 project: /Volumes/MAC/doc/university/实习/ODPlatform-Dev/runs/train

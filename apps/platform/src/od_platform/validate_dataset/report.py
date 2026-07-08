@@ -19,6 +19,9 @@ class ValidationReport:
     yaml_path: Path
     check_results: list[CheckResult] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+    artifacts: dict[str, Path] = field(default_factory=dict)
+    advice: list[str] = field(default_factory=list)
+    duration_seconds: float = 0.0
     
     @property
     def overall_severity(self) -> str:
@@ -79,4 +82,27 @@ class ValidationReport:
                 for r in self.check_results
             ],
             "metadata": self.metadata,
+            "advice": self.advice,
+            "duration_seconds": self.duration_seconds,
         }
+    
+    def build_advice(self) -> list[str]:
+        """
+        生成面向标注团队的建议
+        
+        Returns:
+            建议列表
+        """
+        advice = []
+        
+        for result in self.check_results:
+            if result.severity == CheckSeverity.ERROR:
+                advice.append(f"[必须修复] {result.name}: {result.summary}")
+            elif result.severity == CheckSeverity.WARNING:
+                advice.append(f"[建议修复] {result.name}: {result.summary}")
+        
+        if not advice:
+            advice.append("数据集质量良好，无需修复")
+        
+        self.advice = advice
+        return advice

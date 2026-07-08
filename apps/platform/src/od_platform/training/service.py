@@ -62,8 +62,8 @@ class TrainService:
     def _train_impl(
         self,
         config: YOLOTrainConfig,
-        skip_validate: bool: False,
-        archive: bool: True,
+        skip_validate: bool = False,
+        archive: bool = True,
     ) -> TrainResult:
         """训练实现"""
         # 阶段1: 配置日志

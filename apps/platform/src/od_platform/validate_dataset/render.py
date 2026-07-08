@@ -29,6 +29,7 @@ def render_to_logger(report: ValidationReport) -> None:
     logger.info(f"YAML: {report.yaml_path}")
     logger.info(f"整体级别: {report.overall_severity}")
     logger.info(f"退出码: {report.exit_code}")
+    logger.info(f"耗时: {report.duration_seconds:.2f} 秒")
     
     # 检查项概览
     logger.info("-" * 60)
@@ -48,5 +49,14 @@ def render_to_logger(report: ValidationReport) -> None:
         for result in failures:
             icon = "✗" if result.severity == CheckSeverity.ERROR else "⚠"
             logger.info(f"  {icon} [{result.severity}] {result.name}: {result.summary}")
+    
+    # 建议
+    if report.advice:
+        logger.info("-" * 60)
+        logger.info("建议:")
+        for item in report.advice[:5]:  # 只显示前5条
+            logger.info(f"  - {item}")
+        if len(report.advice) > 5:
+            logger.info(f"  ... 还有 {len(report.advice) - 5} 条建议")
     
     logger.info("=" * 60)

@@ -33,6 +33,14 @@ class CheckSeverity:
     def rank(cls, severity: str) -> int:
         """获取严重级别的排序值"""
         return cls._RANKS.get(severity, 3)
+    
+    @classmethod
+    def normalize(cls, severity: str) -> str:
+        """规范化严重级别"""
+        for valid in cls._RANKS:
+            if valid.lower() == severity.lower():
+                return valid
+        return severity
 
 
 @dataclass
@@ -42,6 +50,11 @@ class CheckResult:
     severity: str
     summary: str
     details: dict[str, Any] = field(default_factory=dict)
+    
+    @property
+    def passed(self) -> bool:
+        """是否通过"""
+        return self.severity in (CheckSeverity.PASS, CheckSeverity.INFO)
 
 
 @dataclass(frozen=True)
@@ -66,12 +79,86 @@ class CheckEntry:
     """检查项条目"""
     func: Callable[..., CheckResult]
     name: str
+    enabled: bool = True
+    description: str = ""
+    tags: tuple[str, ...] = ()
 
 
-def check(name: str):
+@dataclass
+class CheckReport:
+    """检查报告汇总"""
+    results: list[CheckResult] = field(default_factory=list)
+    
+    @property
+    def passed(self) -> bool:
+        """是否全部通过"""
+        return all(r.passed for r in self.results)
+    
+    @property
+    def worst_severity(self) -> str:
+        """最严重的级别"""
+        if not self.results:
+            return CheckSeverity.PASS
+        
+        worst = CheckSeverity.PASS
+        for result in self.results:
+            if CheckSeverity.rank(result.severity) < CheckSeverity.rank(worst):
+                worst = result.severity
+        return worst
+    
+    @property
+    def counts(self) -> dict[str, int]:
+        """各级别计数"""
+        counts = {
+            CheckSeverity.ERROR: 0,
+            CheckSeverity.WARNING: 0,
+            CheckSeverity.INFO: 0,
+            CheckSeverity.PASS: 0,
+        }
+        for result in self.results:
+            counts[result.severity] = counts.get(result.severity, 0) + 1
+        return counts
+    
+    @property
+    def exit_code(self) -> int:
+        """退出码"""
+        severity = self.worst_severity
+        if severity == CheckSeverity.ERROR:
+            return 2
+        elif severity == CheckSeverity.WARNING:
+            return 1
+        else:
+            return 0
+    
+    def to_dict(self) -> dict[str, Any]:
+        """转换为字典"""
+        return {
+            "passed": self.passed,
+            "worst_severity": self.worst_severity,
+            "exit_code": self.exit_code,
+            "counts": self.counts,
+            "results": [
+                {
+                    "name": r.name,
+                    "severity": r.severity,
+                    "summary": r.summary,
+                    "details": r.details,
+                }
+                for r in self.results
+            ],
+        }
+
+
+def check(name: str, enabled: bool = True, description: str = "", tags: tuple[str, ...] = ()):
     """注册检查项装饰器"""
     def decorator(func):
-        entry = CheckEntry(func=func, name=name)
+        entry = CheckEntry(
+            func=func,
+            name=name,
+            enabled=enabled,
+            description=description,
+            tags=tags,
+        )
         _CHECK_REGISTRY[name] = entry
         return func
     return decorator
@@ -107,10 +194,13 @@ def _import_package_modules(package_name: str):
             continue
 
 
-def get_all_checks() -> list[CheckEntry]:
+def get_all_checks(enabled_only: bool = True) -> list[CheckEntry]:
     """获取所有检查项"""
     _lazy_init()
-    return list(_CHECK_REGISTRY.values())
+    checks = list(_CHECK_REGISTRY.values())
+    if enabled_only:
+        checks = [c for c in checks if c.enabled]
+    return checks
 
 
 def get_check(name: str) -> CheckEntry:
@@ -123,7 +213,16 @@ def get_check(name: str) -> CheckEntry:
     return entry
 
 
-def list_check_names() -> list[str]:
+def list_check_names(enabled_only: bool = True) -> list[str]:
     """列出所有检查项名称"""
     _lazy_init()
-    return list(_CHECK_REGISTRY.keys())
+    checks = _CHECK_REGISTRY.values()
+    if enabled_only:
+        checks = [c for c in checks if c.enabled]
+    return [c.name for c in checks]
+
+
+def list_checks_by_tag(tag: str) -> list[CheckEntry]:
+    """按标签过滤检查项"""
+    _lazy_init()
+    return [c for c in _CHECK_REGISTRY.values() if tag in c.tags]
