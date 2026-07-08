@@ -107,6 +107,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="详细输出",
     )
     
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=16,
+        help="批量推理大小（默认16）",
+    )
+    
     return parser
 
 
@@ -162,6 +169,7 @@ def main() -> int:
             save=not args.no_save,
             show=args.show,
             output_dir=args.output_dir,
+            batch_size=args.batch_size,
         )
         
         if result.success:
