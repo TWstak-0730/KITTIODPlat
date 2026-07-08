@@ -1,0 +1,19 @@
+path: /Volumes/MAC/doc/university/实习/ODPlatform-Dev/data/processed/homeobjects
+train: train/images
+val: val/images
+test: test/images
+nc: 0
+names: {}
+odp_meta:
+  dataset_name: homeobjects
+  source_format: !!python/object/apply:od_platform.common.constants.AnnotationFormat
+  - yolo
+  task: detect
+  train_count: 400
+  val_count: 50
+  test_count: 50
+  total_count: 500
+  train_rate: 0.8
+  val_rate: 0.1
+  strategy: stratified
+  seed: 1210
