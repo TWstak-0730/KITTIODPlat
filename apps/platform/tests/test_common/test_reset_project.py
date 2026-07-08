@@ -95,6 +95,9 @@ class TestScanDir:
         (tmp_path / "file1.txt").write_text("hello")
         (tmp_path / "file2.txt").write_text("world")
         
+        # 注意：_scan_dir会尝试排除git-tracked文件
+        # 但tmp_path不在git仓库中，git ls-files会失败
+        # 在这种情况下，_tracked_files_under返回空集合，所以所有文件都会被统计
         scan = _scan_dir(tmp_path)
         assert scan.file_count == 2
         assert scan.total_bytes > 0
