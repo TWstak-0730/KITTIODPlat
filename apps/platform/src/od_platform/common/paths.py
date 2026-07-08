@@ -9,184 +9,221 @@
 
 设计原则：
 - 代码从任意位置向上查找，遇到 .odp-workspace 即为根
-- 不硬编码层级数，避免重构时路径错位
+- 找不到 marker 时抛出异常，而非静默回退
 - 路径常量集中管理，作为全局 SSoT
+- 受保护目录支持子路径和祖先判断
 """
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
-from typing import List, Set
 
 # ============================================================
 # Marker File 配置
 # ============================================================
 
-WORKSPACE_MARKER = ".odp-workspace"
+WORKSPACE_MARKER: str = ".odp-workspace"
 """项目根标记文件名"""
 
 
-def _find_root(start: Path | None = None) -> Path:
+def _find_workspace_root(
+    start: Path,
+    markers: tuple[str, ...] = (WORKSPACE_MARKER,),
+) -> Path:
     """
     从 start 位置向上查找项目根目录
     
-    查找逻辑：
-    1. 从 start 目录开始（默认为当前文件所在目录）
-    2. 逐级向上查找
-    3. 遇到包含 WORKSPACE_MARKER 的目录即为根
-    4. 如果到达文件系统根仍未找到，返回 start 所在的驱动器根
-    
     Args:
-        start: 起始查找路径，默认为当前文件所在目录
+        start: 起始查找路径
+        markers: 标记文件名元组
         
     Returns:
         项目根目录的 Path 对象
-    """
-    if start is None:
-        # 从当前文件所在目录开始查找
-        start = Path(__file__).resolve().parent
         
-    current = start
-    
-    # 向上查找 marker file
-    while True:
-        if (current / WORKSPACE_MARKER).exists():
-            return current
-            
-        # 获取父目录
-        parent = current.parent
-        
-        # 如果已经到达文件系统根（parent == current）
-        if parent == current:
-            # Windows: 返回驱动器根
-            # Unix: 返回 /
-            return current
-            
-        current = parent
-
-
-def _find_app_dir(root: Path) -> Path:
+    Raises:
+        FileNotFoundError: 找不到 marker 文件时抛出
     """
-    定位 platform 应用目录
-    
-    Args:
-        root: 项目根目录
-        
-    Returns:
-        platform 应用目录的 Path 对象
-    """
-    return root / "apps" / "platform"
+    current = start.resolve()
+    if current.is_file():
+        current = current.parent
+    for parent in [current, *current.parents]:
+        for marker in markers:
+            if (parent / marker).exists():
+                return parent
+    raise FileNotFoundError(
+        f"找不到workspace marker文件 ({markers})"
+        f"请确认仓库根目录已存在 {WORKSPACE_MARKER} 文件"
+    )
 
 
 # ============================================================
 # 路径常量 - SSoT
 # ============================================================
 
-ROOT_DIR: Path = _find_root()
+ROOT_DIR: Path = _find_workspace_root(Path(__file__))
 """项目根目录"""
 
-APP_DIR: Path = _find_app_dir(ROOT_DIR)
+APP_DIR: Path = ROOT_DIR / "apps" / "platform"
 """platform 应用目录"""
 
-# 源代码目录
-SRC_DIR: Path = APP_DIR / "src"
-"""源代码目录"""
-
-OD_PLATFORM_DIR: Path = SRC_DIR / "od_platform"
-"""od_platform 包目录"""
-
-# 数据目录
+# ---- 共享资产 ----
 DATA_DIR: Path = ROOT_DIR / "data"
 """数据根目录"""
 
-DATA_RAW_DIR: Path = DATA_DIR / "raw"
-"""原始数据目录（只读）"""
-
-DATA_PROCESSED_DIR: Path = DATA_DIR / "processed"
-"""处理后的数据目录（派生）"""
-
-# 模型目录
 MODELS_DIR: Path = ROOT_DIR / "models"
 """模型根目录"""
 
-MODELS_PRETRAINED_DIR: Path = MODELS_DIR / "pretrained"
+RUNS_DIR: Path = ROOT_DIR / "runs"
+"""运行记录根目录"""
+
+RESOURCES_DIR: Path = ROOT_DIR / "resources"
+"""资源文件目录"""
+
+# D4 增量: 数据验证运行目录
+VALIDATION_RUNS_DIR: Path = RUNS_DIR / "data_validation"
+"""验证运行目录"""
+
+# 模型子目录
+PRETRAINED_MODELS_DIR: Path = MODELS_DIR / "pretrained"
 """预训练权重目录"""
 
-MODELS_TRAINED_DIR: Path = MODELS_DIR / "trained"
+TRAINED_MODELS_DIR: Path = MODELS_DIR / "trained"
 """训练产出权重目录"""
 
-# 运行记录目录
-RUNS_DIR: Path = ROOT_DIR / "runs"
-"""训练运行记录目录"""
+CHECKPOINTS_DIR: Path = MODELS_DIR / "checkpoints"
+"""模型检查点目录"""
 
-# 配置目录
-CONFIGS_DIR: Path = ROOT_DIR / "configs"
+# 数据子目录
+RAW_DATA_DIR: Path = DATA_DIR / "raw"
+"""原始数据目录（只读）"""
+
+PROCESSED_DATA_DIR: Path = DATA_DIR / "processed"
+"""处理后的数据目录（派生）"""
+
+TRAIN_DIR: Path = DATA_DIR / "train"
+"""训练集目录"""
+
+VAL_DIR: Path = DATA_DIR / "val"
+"""验证集目录"""
+
+TEST_DIR: Path = DATA_DIR / "test"
+"""测试集目录"""
+
+# ---- 端私有资产 ----
+CONFIGS_DIR: Path = APP_DIR / "configs"
+"""配置目录"""
+
+DATASET_CONFIGS_DIR: Path = CONFIGS_DIR / "datasets"
+"""数据集配置目录"""
+
+# D5 增量: 运行配置目录
+RUNTIME_CONFIGS_DIR: Path = CONFIGS_DIR / "runtime"
 """运行配置目录"""
 
-# 文档目录
+INFER_PIPELINE_CONFIG_DIR: Path = RUNTIME_CONFIGS_DIR
+"""推理管线配置目录"""
+
+YAMLS_DIR: Path = CONFIGS_DIR / "yamls"
+"""YAML配置目录"""
+
+LOGGING_DIR: Path = APP_DIR / "logging"
+"""日志目录"""
+
+UNIT_TEST_DIR: Path = APP_DIR / "tests"
+"""单元测试目录"""
+
+# ---- 元工具日志 (D2.5) ----
+META_LOGGING_DIR: Path = APP_DIR / "meta_logging"
+"""元工具日志目录"""
+
+# ---- 工程基础设施 ----
 DOCS_DIR: Path = ROOT_DIR / "docs"
 """项目文档目录"""
 
-# 脚本目录
 SCRIPTS_DIR: Path = ROOT_DIR / "scripts"
 """开发期脚本目录"""
 
-# 测试目录
-TESTS_DIR: Path = ROOT_DIR / "tests"
-"""跨端测试目录"""
-
-# 日志目录
-LOGGING_DIR: Path = ROOT_DIR / "logging"
-"""日志目录"""
-
 # ============================================================
-# 受保护目录 - 不允许 reset 删除
+# 受保护目录清单 (D2.5)
 # ============================================================
 
-PROTECTED_DIRS: Set[Path] = {
+PROTECTED_DIRS: tuple[Path, ...] = (
     ROOT_DIR,
-    DATA_DIR,
-    DATA_RAW_DIR,
-    MODELS_DIR,
-    MODELS_PRETRAINED_DIR,
-    DOCS_DIR,
-    SCRIPTS_DIR,
+    ROOT_DIR / ".git",
+    ROOT_DIR / "apps",
+    APP_DIR / "src",
+    ROOT_DIR / "scripts",
+    ROOT_DIR / "docs",
+    ROOT_DIR / WORKSPACE_MARKER,
+    RAW_DATA_DIR,
+    PRETRAINED_MODELS_DIR,
+    RESOURCES_DIR,
     CONFIGS_DIR,
-    SRC_DIR,
-    OD_PLATFORM_DIR,
-}
-"""受保护的目录集合，reset 操作不会删除这些目录"""
+    META_LOGGING_DIR,
+)
+"""受保护的目录元组，reset 操作不会删除这些目录"""
 
 
 def is_protected(path: Path) -> bool:
     """
     检查路径是否受保护
     
+    规则:
+        1. 不在 ROOT_DIR 内 -> 受保护
+        2. 等于 PROTECTED_DIRS 中任一条目 -> 受保护
+        3. 是 PROTECTED_DIRS 中任一条目的子路径或祖先 -> 受保护
+        
+    ROOT_DIR 与 apps 只保护自身，避免误伤 apps/platform/logging 这类运行时目录。
+    
     Args:
         path: 要检查的路径
         
     Returns:
         True 如果路径受保护，否则 False
+        
+    Raises:
+        TypeError: path 不是 Path 实例时抛出
     """
+    if not isinstance(path, Path):
+        raise TypeError("path must be a pathlib.Path instance")
+
+    resolved_path = path.resolve(strict=False)
+    resolved_root = ROOT_DIR.resolve(strict=False)
+    
     try:
-        resolved = path.resolve()
-        # 检查是否是受保护目录本身或其直接子目录
-        for protected in PROTECTED_DIRS:
-            protected_resolved = protected.resolve()
-            # 只保护受保护目录本身，不保护其子目录
-            if resolved == protected_resolved:
+        if not resolved_path.is_relative_to(resolved_root):
+            return True
+    except ValueError:
+        return True
+
+    for protected in PROTECTED_DIRS:
+        resolved_protected = protected.resolve(strict=False)
+        if resolved_path == resolved_protected:
+            return True
+        # ROOT_DIR 和 apps 只保护自身，不保护子路径
+        if resolved_protected in {
+            resolved_root,
+            (ROOT_DIR / "apps").resolve(strict=False),
+        }:
+            continue
+        try:
+            if resolved_path.is_relative_to(resolved_protected):
                 return True
-        return False
-    except Exception:
-        return False
+        except ValueError:
+            pass
+        try:
+            if resolved_protected.is_relative_to(resolved_path):
+                return True
+        except ValueError:
+            pass
+    return False
 
 
 # ============================================================
 # 目录初始化/重置列表
 # ============================================================
 
-def get_dirs_to_initialize() -> List[Path]:
+def get_dirs_to_initialize() -> list[Path]:
     """
     获取需要初始化的目录列表
     
@@ -194,17 +231,31 @@ def get_dirs_to_initialize() -> List[Path]:
         需要创建的目录列表
     """
     return [
-        DATA_RAW_DIR,
-        DATA_PROCESSED_DIR,
-        MODELS_PRETRAINED_DIR,
-        MODELS_TRAINED_DIR,
+        DATA_DIR,
+        MODELS_DIR,
         RUNS_DIR,
+        RESOURCES_DIR,
+        PRETRAINED_MODELS_DIR,
+        TRAINED_MODELS_DIR,
+        CHECKPOINTS_DIR,
+        RAW_DATA_DIR,
+        PROCESSED_DATA_DIR,
+        TRAIN_DIR,
+        VAL_DIR,
+        TEST_DIR,
         CONFIGS_DIR,
+        DATASET_CONFIGS_DIR,
+        RUNTIME_CONFIGS_DIR,
+        YAMLS_DIR,
         LOGGING_DIR,
+        META_LOGGING_DIR,
+        UNIT_TEST_DIR,
+        DOCS_DIR,
+        SCRIPTS_DIR,
     ]
 
 
-def get_dirs_to_reset() -> List[Path]:
+def get_dirs_to_reset() -> list[Path]:
     """
     获取可以重置的目录列表
     
@@ -212,10 +263,12 @@ def get_dirs_to_reset() -> List[Path]:
         可以删除的目录列表（不包含受保护目录）
     """
     return [
-        DATA_PROCESSED_DIR,
-        MODELS_TRAINED_DIR,
         RUNS_DIR,
+        CHECKPOINTS_DIR,
         LOGGING_DIR,
+        TRAIN_DIR,
+        VAL_DIR,
+        TEST_DIR,
     ]
 
 
@@ -223,17 +276,27 @@ def get_dirs_to_reset() -> List[Path]:
 # 数据集相关路径
 # ============================================================
 
-def dataset_raw_dir(dataset_name: str) -> Path:
+def _normalize_dataset_name(dataset_name: str) -> str:
     """
-    获取原始数据集目录
+    校验并规范化数据集名称
     
     Args:
         dataset_name: 数据集名称
         
     Returns:
-        原始数据集目录路径
+        规范化后的名称
+        
+    Raises:
+        ValueError: 名称为空、是绝对路径、或包含多层路径时抛出
     """
-    return DATA_RAW_DIR / dataset_name
+    clean_name = dataset_name.strip()
+    if not clean_name:
+        raise ValueError("dataset_name 不能为空")
+
+    path = Path(clean_name)
+    if path.is_absolute() or len(path.parts) != 1 or path.name != clean_name:
+        raise ValueError(f"dataset_name 必须是单层数据集名称: {dataset_name!r}")
+    return clean_name
 
 
 def dataset_processed_dir(dataset_name: str) -> Path:
@@ -246,7 +309,7 @@ def dataset_processed_dir(dataset_name: str) -> Path:
     Returns:
         处理后数据集目录路径
     """
-    return DATA_PROCESSED_DIR / dataset_name
+    return PROCESSED_DATA_DIR / _normalize_dataset_name(dataset_name)
 
 
 def dataset_yaml_path(dataset_name: str) -> Path:
@@ -257,9 +320,62 @@ def dataset_yaml_path(dataset_name: str) -> Path:
         dataset_name: 数据集名称
         
     Returns:
-        dataset.yaml 文件路径
+        数据集配置文件路径
     """
-    return dataset_processed_dir(dataset_name) / "dataset.yaml"
+    name = _normalize_dataset_name(dataset_name)
+    return DATASET_CONFIGS_DIR / f"{name}.yaml"
+
+
+# ============================================================
+# 运行配置相关路径 (D5)
+# ============================================================
+
+def runtime_config_path(name: str) -> Path:
+    """
+    获取运行配置文件路径
+    
+    Args:
+        name: 配置名，如 "train" / "val" / "infer"；可省略 .yaml 后缀
+        
+    Returns:
+        配置文件路径
+        
+    Raises:
+        ValueError: 名称为空或不是单层名称时抛出
+    """
+    clean_name = name.strip()
+    if not clean_name:
+        raise ValueError("name 不能为空")
+    path = Path(clean_name)
+    if path.is_absolute() or len(path.parts) != 1 or path.name != clean_name:
+        raise ValueError(f"name 必须是单层配置名: {name!r}")
+    suffix = path.suffix.lower()
+    stem = path.stem if suffix in {".yaml", ".yml"} else clean_name
+    return RUNTIME_CONFIGS_DIR / f"{stem}.yaml"
+
+
+def pipeline_config_path(name: str = "infer_pipeline") -> Path:
+    """
+    获取推理管线配置文件路径
+    
+    Args:
+        name: 配置名，如 "infer_pipeline"；可省略 .yaml 后缀
+        
+    Returns:
+        配置文件路径
+        
+    Raises:
+        ValueError: 名称为空或不是单层名称时抛出
+    """
+    clean_name = name.strip()
+    if not clean_name:
+        raise ValueError("name 不能为空")
+    path = Path(clean_name)
+    if path.is_absolute() or len(path.parts) != 1 or path.name != clean_name:
+        raise ValueError(f"name 必须是单层配置名: {name!r}")
+    suffix = path.suffix.lower()
+    stem = path.stem if suffix in {".yaml", ".yml"} else clean_name
+    return INFER_PIPELINE_CONFIG_DIR / f"{stem}.yaml"
 
 
 # ============================================================
@@ -279,17 +395,20 @@ def training_run_dir(run_name: str) -> Path:
     return RUNS_DIR / "training" / run_name
 
 
-def validation_run_dir(run_name: str) -> Path:
+def validation_run_dir(run_id: str) -> Path:
     """
     获取验证运行目录
     
     Args:
-        run_name: 运行名称
+        run_id: 运行ID
         
     Returns:
         验证运行目录路径
     """
-    return RUNS_DIR / "validation" / run_name
+    clean_run_id = run_id.strip()
+    if not clean_run_id:
+        raise ValueError("run_id 不能为空")
+    return VALIDATION_RUNS_DIR / clean_run_id
 
 
 # ============================================================
@@ -306,7 +425,7 @@ def model_pretrained_path(model_name: str) -> Path:
     Returns:
         预训练模型文件路径
     """
-    return MODELS_PRETRAINED_DIR / model_name
+    return PRETRAINED_MODELS_DIR / model_name
 
 
 def model_trained_path(model_name: str) -> Path:
@@ -319,7 +438,7 @@ def model_trained_path(model_name: str) -> Path:
     Returns:
         已训练模型文件路径
     """
-    return MODELS_TRAINED_DIR / model_name
+    return TRAINED_MODELS_DIR / model_name
 
 
 # ============================================================
@@ -336,18 +455,8 @@ def ensure_dirs() -> None:
         dir_path.mkdir(parents=True, exist_ok=True)
 
 
-def print_paths() -> None:
-    """打印所有路径常量（调试用）"""
-    print(f"ROOT_DIR:           {ROOT_DIR}")
-    print(f"APP_DIR:            {APP_DIR}")
-    print(f"SRC_DIR:            {SRC_DIR}")
-    print(f"DATA_DIR:           {DATA_DIR}")
-    print(f"DATA_RAW_DIR:       {DATA_RAW_DIR}")
-    print(f"DATA_PROCESSED_DIR: {DATA_PROCESSED_DIR}")
-    print(f"MODELS_DIR:         {MODELS_DIR}")
-    print(f"MODELS_PRETRAINED:  {MODELS_PRETRAINED_DIR}")
-    print(f"MODELS_TRAINED:     {MODELS_TRAINED_DIR}")
-    print(f"RUNS_DIR:           {RUNS_DIR}")
-    print(f"CONFIGS_DIR:        {CONFIGS_DIR}")
-    print(f"DOCS_DIR:           {DOCS_DIR}")
-    print(f"LOGGING_DIR:        {LOGGING_DIR}")
+if __name__ == "__main__":
+    print(f"ROOT_DIR = {ROOT_DIR}")
+    print(f"init: {len(get_dirs_to_initialize())} dirs")
+    print(f"reset: {len(get_dirs_to_reset())} dirs")
+    print(f"protected: {len(PROTECTED_DIRS)} dirs")

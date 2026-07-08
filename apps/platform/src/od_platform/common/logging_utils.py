@@ -1,237 +1,221 @@
 """
-日志系统模块 - ODPlatform 双端彩色日志
+日志系统模块 - ODPlatform 命名 Logger 架构
+
+设计哲学:
+- 业务模块: 顶部一行 logger = logging.getLogger(__name__), 不配 handler
+- 本模块: 提供 get_logger(), 把 handler 挂到根 logger "od_platform" 上
+- CLI 入口: 调用一次 get_logger() 完成 handler 装配,
+            之后所有 getLogger(__name__) 通过冒泡机制自动继承
 
 负责：
-1. 配置根 logger
-2. 提供彩色控制台输出
+1. 配置项目根 logger（命名 logger 架构）
+2. 提供彩色控制台输出（colorlog）
 3. 提供文件日志记录
 4. 支持 CJK 字符对齐
-
-设计原则：
-- 业务模块只发声，handler 只在 CLI 入口装一次
-- 支持彩色控制台和文件双端输出
-- 日志格式支持 CJK 字符对齐
 """
 
 from __future__ import annotations
 
 import logging
+import os
+import platform
 import sys
+from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from od_platform.common.paths import LOGGING_DIR
+from colorlog import ColoredFormatter
+
+from od_platform.common.string_utils import pad_to_width
 
 # ============================================================
-# 日志格式
+# 常量
 # ============================================================
 
-# 控制台格式（彩色）
-CONSOLE_FORMAT = "%(asctime)s │ %(levelname)-8s │ %(name)s │ %(message)s"
-CONSOLE_DATE_FORMAT = "%H:%M:%S"
-
-# 文件格式（无颜色）
-FILE_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s"
-FILE_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+# 项目根 logger 名 = 顶层 Python 包名
+# 业务模块写 getLogger("od_platform.xxx.yyy") 会通过冒泡找到这里挂的 handler
+ROOT_LOGGER_NAME: str = "od_platform"
+LEVEL_WIDTH: int = 8
+FILENAME_WIDTH: int = 25
+LINENO_WIDTH: int = 4
 
 
 # ============================================================
-# 彩色 Formatter
+# 彩色 Formatter（支持 CJK 对齐）
 # ============================================================
 
-class AlignedColoredFormatter(logging.Formatter):
-    """
-    支持 CJK 字符对齐的彩色日志 Formatter
-    
-    特点：
-    - 支持彩色输出（使用 colorlog）
-    - 支持 CJK 字符宽度计算
-    - 自动对齐日志级别
-    """
-    
-    # 颜色映射
-    COLORS = {
-        "DEBUG": "\033[36m",      # 青色
-        "INFO": "\033[32m",       # 绿色
-        "WARNING": "\033[33m",    # 黄色
-        "ERROR": "\033[31m",      # 红色
-        "CRITICAL": "\033[35m",   # 紫色
-    }
-    RESET = "\033[0m"
-    
-    def __init__(self, fmt: Optional[str] = None, datefmt: Optional[str] = None):
-        super().__init__(fmt, datefmt)
-    
+class AlignedColoredFormatter(ColoredFormatter):
+    """支持 CJK 显示宽度的彩色日志 Formatter。"""
+
     def format(self, record: logging.LogRecord) -> str:
-        # 获取颜色
-        color = self.COLORS.get(record.levelname, "")
-        
-        # 格式化时间
-        if self.datefmt:
-            time_str = self.formatTime(record, self.datefmt)
-        else:
-            time_str = self.formatTime(record, "%H:%M:%S")
-        
-        # 获取其他字段
-        levelname = record.levelname.ljust(8)
-        name = record.name
-        message = record.getMessage()
-        
-        # 组装彩色日志
-        colored_level = f"{color}{levelname}{self.RESET}"
-        
-        # 基础格式
-        log_line = f"{time_str} │ {colored_level} │ {name} │ {message}"
-        
-        # 如果有异常信息，添加
-        if record.exc_info and record.exc_info[0] is not None:
-            if not record.exc_text:
-                record.exc_text = self.formatException(record.exc_info)
-            if record.exc_text:
-                log_line += f"\n{record.exc_text}"
-        
-        return log_line
+        record.levelname_aligned = pad_to_width(record.levelname, LEVEL_WIDTH)
+        record.filename_aligned = pad_to_width(record.filename, FILENAME_WIDTH)
+        record.lineno_aligned = pad_to_width(str(record.lineno), LINENO_WIDTH)
+        return super().format(record)
 
 
 # ============================================================
 # Logger 配置
 # ============================================================
 
-# 根 logger 是否已配置
-_root_configured = False
-
-
-def setup_root_logger(
-    level: int = logging.INFO,
-    log_file: Optional[Path] = None,
-    reset: bool = False,
-) -> None:
-    """
-    配置根 logger
-    
-    Args:
-        level: 日志级别
-        log_file: 日志文件路径，如果为 None 则不写文件
-        reset: 是否重置已有 handler
-    """
-    global _root_configured
-    
-    root = logging.getLogger()
-    
-    # 如果已经配置且不需要重置，直接返回
-    if _root_configured and not reset:
-        return
-    
-    # 如果需要重置，清除已有 handler
-    if reset:
-        root.handlers.clear()
-    
-    # 设置日志级别
-    root.setLevel(level)
-    
-    # 添加控制台 handler
-    console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setLevel(level)
-    console_handler.setFormatter(AlignedColoredFormatter(
-        CONSOLE_FORMAT,
-        CONSOLE_DATE_FORMAT,
-    ))
-    root.addHandler(console_handler)
-    
-    # 添加文件 handler（如果指定了文件路径）
-    if log_file is not None:
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.FileHandler(log_file, encoding="utf-8")
-        file_handler.setLevel(level)
-        file_handler.setFormatter(logging.Formatter(
-            FILE_FORMAT,
-            FILE_DATE_FORMAT,
-        ))
-        root.addHandler(file_handler)
-    
-    _root_configured = True
-
-
 def get_logger(
-    name: str,
-    level: Optional[int] = None,
+    base_path: Path,
+    log_type: str = "general",
+    model_name: Optional[str] = None,
+    log_level: int = logging.INFO,
+    temp_log: bool = False,
+    encoding: str = "utf-8",
+    logger_name: str = ROOT_LOGGER_NAME,
+    prelude_lines: Optional[Sequence[str]] = None,
+    include_pid: bool = False,
+    reset_handlers: bool = False,
+    filename_stem: Optional[str] = None,
 ) -> logging.Logger:
     """
-    获取 logger 实例
+    配置项目【根 logger】, 挂上 console + file handler。
     
     Args:
-        name: logger 名称
-        level: 日志级别，如果为 None 则使用父 logger 的级别
+        base_path: 日志根目录(通常是 paths.LOGGING_DIR)
+        log_type: 日志类型,如 "init_project" / "train" / "val"
+        model_name: 模型名(如 "yolo11n"),会拼到日志文件名里
+        log_level: 日志级别(默认 INFO)
+        temp_log: 是否标记为临时日志(文件名前缀变成 "temp")
+        encoding: 文件编码(默认 utf-8)
+        logger_name: 要配置的 logger 名(默认是根 logger "od_platform")
+        prelude_lines: 写在标准日志前面的原始文本行,用于审计上下文等场景
+        include_pid: 是否在日志文件名末尾追加当前进程 PID
+        reset_handlers: 是否先移除并关闭已有 handler,用于同进程多次独立审计日志
+        filename_stem: 显式指定日志文件名(不含 .log),用于训练运行号等精确命名
         
     Returns:
-        logger 实例
+        配置好的 logger 实例
     """
-    logger = logging.getLogger(name)
-    
-    if level is not None:
-        logger.setLevel(level)
-    
-    return logger
+    # ============================================================
+    # 1. 获取/复用命名 Logger
+    # ============================================================
+    logger = logging.getLogger(logger_name)
+    # 幂等保护: getLogger 是 singleton——同一个 logger_name 多次调用拿到同一对象。
+    # 第一次配好 handler 后, 后续调用直接返回, 避免重复挂(否则同一条日志被打 N 遍)。
+    if reset_handlers and logger.handlers:
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+            handler.close()
+    if logger.handlers:
+        return logger
 
+    logger.setLevel(log_level)
+    logger.propagate = False  # 根 logger 不再向上冒泡(避免与 Python 默认 root 重复输出)
 
-# ============================================================
-# 日志文件管理
-# ============================================================
+    # ============================================================
+    # 2. 准备日志目录
+    # ============================================================
+    log_dir: Path = base_path / log_type
+    log_dir.mkdir(parents=True, exist_ok=True)
 
-def get_log_file_path(
-    log_type: str = "app",
-    suffix: str = ".log",
-) -> Path:
-    """
-    获取日志文件路径
-    
-    Args:
-        log_type: 日志类型（app, training, validation 等）
-        suffix: 文件后缀
-        
-    Returns:
-        日志文件路径
-    """
-    from datetime import datetime
-    
-    # 确保日志目录存在
-    LOGGING_DIR.mkdir(parents=True, exist_ok=True)
-    
-    # 生成文件名
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    filename = f"{log_type}_{timestamp}{suffix}"
-    
-    return LOGGING_DIR / filename
+    # ============================================================
+    # 3. 构造日志文件名: 默认 <prefix>_<timestamp>[_<model>].log
+    #    调用方也可传 filename_stem 来精确控制文件名。
+    # ============================================================
+    if filename_stem:
+        safe_stem = _safe_filename_part(filename_stem)
+        log_file: Path = log_dir / f"{safe_stem}.log"
+    else:
+        timestamp: str = datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:21]
+        prefix = "temp" if temp_log else log_type.replace("_", "-")
 
+        filename_parts = [prefix, timestamp]
+        if model_name:
+            filename_parts.append(_safe_filename_part(model_name))
+        if include_pid:
+            filename_parts.append(str(os.getpid()))
+        log_file = log_dir / ("_".join(filename_parts) + ".log")
 
-def setup_file_logger(
-    name: str,
-    log_type: str = "app",
-    level: int = logging.INFO,
-) -> logging.Logger:
-    """
-    设置带文件输出的 logger
-    
-    Args:
-        name: logger 名称
-        log_type: 日志类型
-        level: 日志级别
-        
-    Returns:
-        配置好的 logger
-    """
-    logger = get_logger(name, level)
-    
-    # 获取日志文件路径
-    log_file = get_log_file_path(log_type)
-    
-    # 添加文件 handler
-    file_handler = logging.FileHandler(log_file, encoding="utf-8")
-    file_handler.setLevel(level)
-    file_handler.setFormatter(logging.Formatter(
-        FILE_FORMAT,
-        FILE_DATE_FORMAT,
-    ))
+    # ============================================================
+    # 4. 文件 Handler(完整格式, 含 logger 名 / 行号 / 函数名)
+    # ============================================================
+    # %(name)s 会输出 logger 名, 比如 "od_platform.cli.init_project"
+    # ——这正是 getLogger(__name__) 设计带来的福利:一眼看出日志来源模块
+    file_formatter = logging.Formatter(
+        fmt="%(asctime)s - %(name)s - %(levelname)-8s - "
+            "%(filename)s:%(lineno)d - %(funcName)s - %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    file_handler = logging.FileHandler(log_file, encoding=encoding)
+    file_handler.setLevel(log_level)
+    file_handler.setFormatter(file_formatter)
     logger.addHandler(file_handler)
-    
+
+    if prelude_lines:
+        if file_handler.stream is None:
+            raise RuntimeError(f"日志文件流未打开: {log_file}")
+        for line in prelude_lines:
+            file_handler.stream.write(f"{line}\n")
+        file_handler.flush()
+
+    # ============================================================
+    # 5. 控制台 Handler(彩色 + 紧凑格式)
+    # ============================================================
+    console_formatter = AlignedColoredFormatter(
+        "%(log_color)s%(asctime)s%(reset)s "
+        "%(log_color)s[%(levelname_aligned)s]%(reset)s "
+        "%(cyan)s%(filename_aligned)s%(reset)s:"
+        "%(blue)s%(lineno_aligned)s%(reset)s "
+        "%(log_color)s│ %(message)s%(reset)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        log_colors={
+            "DEBUG":    "white",
+            "INFO":     "green",
+            "WARNING":  "yellow",
+            "ERROR":    "red",
+            "CRITICAL": "bold_red,bg_white",
+        },
+        style='%'
+    )
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setLevel(log_level)
+    console_handler.setFormatter(console_formatter)
+    logger.addHandler(console_handler)
+
+    # ============================================================
+    # 6. 初始化信息
+    # ============================================================
+    logger.info('=' * 60)
+    logger.info("日志系统初始化完成")
+    logger.info(f"运行环境: {platform.system()} {platform.release()}")
+    logger.info(f"阶段类型: {log_type}")
+    logger.info(f"日志文件: {log_file}")
+    logger.info(f"日志级别: {logging.getLevelName(log_level)}")
+    logger.info(f"模型名称: {model_name or '无'}")
+    logger.info('=' * 60)
+
     return logger
+
+
+def _safe_filename_part(value: str) -> str:
+    """
+    过滤非法字符，生成安全的文件名部分
+    
+    Args:
+        value: 原始字符串
+        
+    Returns:
+        安全的文件名部分
+    """
+    safe = "".join(c if c.isalnum() or c in "_-" else "_" for c in value.strip())
+    return safe.strip("_-") or "log"
+
+
+if __name__ == "__main__":
+    # 模块自测——演示"基础设施装 handler + 业务模块发声"的标准用法
+    from od_platform.common.paths import LOGGING_DIR
+
+    # 第一步: 装配根 logger 的 handler(这是 CLI 入口该做的事, 这里只是自测演示)
+    get_logger(base_path=LOGGING_DIR, log_type="test", temp_log=True)
+
+    # 第二步: 业务代码就这样写——拿一个 __name__ logger, 直接发声
+    test_logger = logging.getLogger(__name__)
+    test_logger.debug("这是 DEBUG (默认 INFO 级别看不到)")
+    test_logger.info("这是 INFO")
+    test_logger.warning("这是 WARNING")
+    test_logger.error("这是 ERROR")

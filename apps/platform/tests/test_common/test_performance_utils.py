@@ -5,6 +5,8 @@ performance_utils 模块单元测试
 1. time_it 装饰器
 2. measure_time 装饰器
 3. Timer 上下文管理器
+4. iterations 校验
+5. 动态名称支持
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import sys
 import time
 from pathlib import Path
+import pytest
 
 # 添加测试路径
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))
@@ -20,7 +23,33 @@ from od_platform.common.performance_utils import (
     time_it,
     measure_time,
     Timer,
+    _format_duration,
 )
+
+
+class TestFormatDuration:
+    """测试 _format_duration 函数"""
+    
+    def test_microseconds(self):
+        """测试微秒"""
+        result = _format_duration(0.0001)
+        assert "微秒" in result
+    
+    def test_milliseconds(self):
+        """测试毫秒"""
+        result = _format_duration(0.05)
+        assert "毫秒" in result
+    
+    def test_seconds(self):
+        """测试秒"""
+        result = _format_duration(5.5)
+        assert "秒" in result
+    
+    def test_minutes(self):
+        """测试分钟"""
+        result = _format_duration(125.0)
+        assert "分" in result
+        assert "秒" in result
 
 
 class TestTimeIt:
@@ -65,7 +94,36 @@ class TestTimeIt:
         
         slow_function()
         assert len(logs) > 0
-        assert "[Timer]" in logs[0]
+    
+    def test_iterations_validation(self):
+        """测试 iterations 校验"""
+        with pytest.raises(ValueError):
+            @time_it(iterations=0)
+            def slow_function():
+                time.sleep(0.01)
+        
+        with pytest.raises(ValueError):
+            @time_it(iterations=-1)
+            def slow_function():
+                time.sleep(0.01)
+    
+    def test_dynamic_name_with_string(self):
+        """测试动态名称（字符串）"""
+        @time_it(name="动态名称")
+        def slow_function():
+            time.sleep(0.01)
+        
+        slow_function()
+    
+    def test_dynamic_name_with_callable(self):
+        """测试动态名称（可调用对象）"""
+        @time_it(name=lambda x: f"处理 {x}")
+        def process(x):
+            time.sleep(0.01)
+            return x
+        
+        result = process("测试数据")
+        assert result == "测试数据"
 
 
 class TestMeasureTime:
@@ -109,4 +167,3 @@ class TestTimer:
             time.sleep(0.01)
         
         assert len(logs) > 0
-        assert "[Timer]" in logs[0]

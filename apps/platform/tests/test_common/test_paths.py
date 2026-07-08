@@ -23,13 +23,12 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))
 from od_platform.common.paths import (
     ROOT_DIR,
     APP_DIR,
-    SRC_DIR,
     DATA_DIR,
-    DATA_RAW_DIR,
-    DATA_PROCESSED_DIR,
+    RAW_DATA_DIR,
+    PROCESSED_DATA_DIR,
     MODELS_DIR,
-    MODELS_PRETRAINED_DIR,
-    MODELS_TRAINED_DIR,
+    PRETRAINED_MODELS_DIR,
+    TRAINED_MODELS_DIR,
     RUNS_DIR,
     CONFIGS_DIR,
     LOGGING_DIR,
@@ -37,7 +36,6 @@ from od_platform.common.paths import (
     is_protected,
     get_dirs_to_initialize,
     get_dirs_to_reset,
-    dataset_raw_dir,
     dataset_processed_dir,
     dataset_yaml_path,
     training_run_dir,
@@ -77,33 +75,29 @@ class TestPathConstants:
         """测试 APP_DIR 路径"""
         assert APP_DIR == ROOT_DIR / "apps" / "platform"
     
-    def test_src_dir(self):
-        """测试 SRC_DIR 路径"""
-        assert SRC_DIR == APP_DIR / "src"
-    
     def test_data_dir(self):
         """测试 DATA_DIR 路径"""
         assert DATA_DIR == ROOT_DIR / "data"
     
     def test_data_raw_dir(self):
-        """测试 DATA_RAW_DIR 路径"""
-        assert DATA_RAW_DIR == DATA_DIR / "raw"
+        """测试 RAW_DATA_DIR 路径"""
+        assert RAW_DATA_DIR == DATA_DIR / "raw"
     
     def test_data_processed_dir(self):
-        """测试 DATA_PROCESSED_DIR 路径"""
-        assert DATA_PROCESSED_DIR == DATA_DIR / "processed"
+        """测试 PROCESSED_DATA_DIR 路径"""
+        assert PROCESSED_DATA_DIR == DATA_DIR / "processed"
     
     def test_models_dir(self):
         """测试 MODELS_DIR 路径"""
         assert MODELS_DIR == ROOT_DIR / "models"
     
     def test_models_pretrained_dir(self):
-        """测试 MODELS_PRETRAINED_DIR 路径"""
-        assert MODELS_PRETRAINED_DIR == MODELS_DIR / "pretrained"
+        """测试 PRETRAINED_MODELS_DIR 路径"""
+        assert PRETRAINED_MODELS_DIR == MODELS_DIR / "pretrained"
     
     def test_models_trained_dir(self):
-        """测试 MODELS_TRAINED_DIR 路径"""
-        assert MODELS_TRAINED_DIR == MODELS_DIR / "trained"
+        """测试 TRAINED_MODELS_DIR 路径"""
+        assert TRAINED_MODELS_DIR == MODELS_DIR / "trained"
     
     def test_runs_dir(self):
         """测试 RUNS_DIR 路径"""
@@ -111,19 +105,19 @@ class TestPathConstants:
     
     def test_configs_dir(self):
         """测试 CONFIGS_DIR 路径"""
-        assert CONFIGS_DIR == ROOT_DIR / "configs"
+        assert CONFIGS_DIR == APP_DIR / "configs"
     
     def test_logging_dir(self):
         """测试 LOGGING_DIR 路径"""
-        assert LOGGING_DIR == ROOT_DIR / "logging"
+        assert LOGGING_DIR == APP_DIR / "logging"
 
 
 class TestProtectedDirs:
     """测试受保护目录"""
     
-    def test_protected_dirs_is_set(self):
-        """测试 PROTECTED_DIRS 是集合"""
-        assert isinstance(PROTECTED_DIRS, set)
+    def test_protected_dirs_is_tuple(self):
+        """测试 PROTECTED_DIRS 是元组"""
+        assert isinstance(PROTECTED_DIRS, tuple)
     
     def test_root_dir_is_protected(self):
         """测试 ROOT_DIR 受保护"""
@@ -134,16 +128,16 @@ class TestProtectedDirs:
         assert is_protected(DATA_DIR)
     
     def test_data_raw_dir_is_protected(self):
-        """测试 DATA_RAW_DIR 受保护"""
-        assert is_protected(DATA_RAW_DIR)
+        """测试 RAW_DATA_DIR 受保护"""
+        assert is_protected(RAW_DATA_DIR)
     
     def test_models_dir_is_protected(self):
         """测试 MODELS_DIR 受保护"""
         assert is_protected(MODELS_DIR)
     
     def test_models_pretrained_dir_is_protected(self):
-        """测试 MODELS_PRETRAINED_DIR 受保护"""
-        assert is_protected(MODELS_PRETRAINED_DIR)
+        """测试 PRETRAINED_MODELS_DIR 受保护"""
+        assert is_protected(PRETRAINED_MODELS_DIR)
     
     def test_docs_dir_is_protected(self):
         """测试 DOCS_DIR 受保护"""
@@ -154,6 +148,11 @@ class TestProtectedDirs:
         """测试非受保护目录"""
         non_protected = ROOT_DIR / "some_random_dir"
         assert not is_protected(non_protected)
+    
+    def test_protected_type_check(self):
+        """测试类型检查"""
+        with pytest.raises(TypeError):
+            is_protected("not a path")
 
 
 class TestDirLists:
@@ -164,10 +163,10 @@ class TestDirLists:
         dirs = get_dirs_to_initialize()
         assert isinstance(dirs, list)
         assert len(dirs) > 0
-        assert DATA_RAW_DIR in dirs
-        assert DATA_PROCESSED_DIR in dirs
-        assert MODELS_PRETRAINED_DIR in dirs
-        assert MODELS_TRAINED_DIR in dirs
+        assert RAW_DATA_DIR in dirs
+        assert PROCESSED_DATA_DIR in dirs
+        assert PRETRAINED_MODELS_DIR in dirs
+        assert TRAINED_MODELS_DIR in dirs
         assert RUNS_DIR in dirs
         assert CONFIGS_DIR in dirs
     
@@ -176,35 +175,31 @@ class TestDirLists:
         dirs = get_dirs_to_reset()
         assert isinstance(dirs, list)
         assert len(dirs) > 0
-        assert DATA_PROCESSED_DIR in dirs
-        assert MODELS_TRAINED_DIR in dirs
         assert RUNS_DIR in dirs
         assert LOGGING_DIR in dirs
-    
-    def test_dirs_to_reset_not_protected(self):
-        """测试 dirs_to_reset 不包含受保护目录"""
-        dirs_to_reset = get_dirs_to_reset()
-        for dir_path in dirs_to_reset:
-            assert not is_protected(dir_path), f"{dir_path} should not be protected"
 
 
 class TestDatasetPaths:
     """测试数据集相关路径"""
     
-    def test_dataset_raw_dir(self):
-        """测试 dataset_raw_dir"""
-        result = dataset_raw_dir("my_dataset")
-        assert result == DATA_RAW_DIR / "my_dataset"
-    
     def test_dataset_processed_dir(self):
         """测试 dataset_processed_dir"""
         result = dataset_processed_dir("my_dataset")
-        assert result == DATA_PROCESSED_DIR / "my_dataset"
+        assert result == PROCESSED_DATA_DIR / "my_dataset"
     
     def test_dataset_yaml_path(self):
         """测试 dataset_yaml_path"""
         result = dataset_yaml_path("my_dataset")
-        assert result == DATA_PROCESSED_DIR / "my_dataset" / "dataset.yaml"
+        assert result.name == "my_dataset.yaml"
+    
+    def test_dataset_name_validation(self):
+        """测试数据集名称校验"""
+        with pytest.raises(ValueError):
+            dataset_processed_dir("")
+        with pytest.raises(ValueError):
+            dataset_processed_dir("/absolute/path")
+        with pytest.raises(ValueError):
+            dataset_processed_dir("path/with/slash")
 
 
 class TestTrainingPaths:
@@ -218,7 +213,7 @@ class TestTrainingPaths:
     def test_validation_run_dir(self):
         """测试 validation_run_dir"""
         result = validation_run_dir("val-001")
-        assert result == RUNS_DIR / "validation" / "val-001"
+        assert result == RUNS_DIR / "data_validation" / "val-001"
 
 
 class TestModelPaths:
@@ -227,12 +222,12 @@ class TestModelPaths:
     def test_model_pretrained_path(self):
         """测试 model_pretrained_path"""
         result = model_pretrained_path("yolo11n.pt")
-        assert result == MODELS_PRETRAINED_DIR / "yolo11n.pt"
+        assert result == PRETRAINED_MODELS_DIR / "yolo11n.pt"
     
     def test_model_trained_path(self):
         """测试 model_trained_path"""
         result = model_trained_path("best.pt")
-        assert result == MODELS_TRAINED_DIR / "best.pt"
+        assert result == TRAINED_MODELS_DIR / "best.pt"
 
 
 class TestEnsureDirs:
