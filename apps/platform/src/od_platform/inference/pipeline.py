@@ -411,7 +411,6 @@ class ThreadedPipeline:
                     # macOS: 主线程直接渲染和显示
                     if is_macos and self.show:
                         import cv2
-                        start_draw = time.perf_counter()
                         annotated = self.processor.draw(frame.image, result, labels, count)
                         metrics.render.update()
                         
@@ -465,6 +464,10 @@ class ThreadedPipeline:
                                 elapsed_sec=time.perf_counter() - start_time,
                             )
                         )
+
+                # 检查是否需要退出外层循环
+                if interrupted:
+                    break
 
                 batch_end = time.perf_counter()
                 if last_batch_end is not None:
