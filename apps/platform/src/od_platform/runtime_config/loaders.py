@@ -21,7 +21,7 @@ class YAMLLoader:
     """YAML配置加载器"""
     
     @staticmethod
-    def load(yaml_path: Path) -> dict[str, Any]:
+    def load(yaml_path: Path | str) -> dict[str, Any]:
         """
         加载YAML配置文件
         
@@ -35,6 +35,9 @@ class YAMLLoader:
             FileNotFoundError: 文件不存在
             yaml.YAMLError: YAML格式错误
         """
+        if isinstance(yaml_path, str):
+            yaml_path = Path(yaml_path)
+        
         if not yaml_path.exists():
             raise FileNotFoundError(
                 f"YAML 配置文件不存在: {yaml_path}\n"
