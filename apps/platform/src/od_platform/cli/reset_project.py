@@ -16,22 +16,22 @@
 from __future__ import annotations
 
 import argparse
+import json
+import logging
 import os
 import shutil
 import stat
+import subprocess
 import sys
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List
 
-from od_platform.common.paths import (
-    ROOT_DIR,
-    META_LOGGING_DIR,
-    get_dirs_to_reset,
-    is_protected,
-)
-from od_platform.common.audit_utils import _audit_context, write_audit_log
+from od_platform.common import paths
+from od_platform.common.audit_utils import _audit_context
+from od_platform.common.logging_utils import get_logger
 from od_platform.common.string_utils import format_table_row, format_table_separator
+from od_platform.common.system_utils import _format_size
 
 # ============================================================
 # 常量
@@ -41,6 +41,8 @@ LINE_WIDTH: int = 70
 LARGE_DIR_BYTES: int = 1024**3  # 1 GiB
 RESET_LOGGER_NAME: str = "od_platform.cli.reset_project"
 
+logger = logging.getLogger(RESET_LOGGER_NAME)
+
 
 # ============================================================
 # 数据类
@@ -48,16 +50,20 @@ RESET_LOGGER_NAME: str = "od_platform.cli.reset_project"
 
 @dataclass(frozen=True)
 class DirScan:
-    """目录扫描结果"""
+    """单个待清理目录的扫描结果。"""
     path: Path
     file_count: int | None
     total_bytes: int | None
     warning: str | None = None
 
+    @property
+    def exists(self) -> bool:
+        return self.path.exists()
+
 
 @dataclass(frozen=True)
 class DeleteFailure:
-    """删除失败记录"""
+    """单个目录删除失败的明细。"""
     path: Path
     error: str
 
@@ -66,307 +72,359 @@ class DeleteFailure:
 # 辅助函数
 # ============================================================
 
+def _configure_stdio() -> None:
+    """尽量让 Windows 旧代码页也能稳定输出 UTF-8 文本。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except OSError:
+                pass
+
+
 def _relative(path: Path) -> str:
     """返回相对于ROOT_DIR的路径字符串"""
     try:
-        return str(path.relative_to(ROOT_DIR))
+        return str(path.relative_to(paths.ROOT_DIR))
     except ValueError:
         return str(path)
 
 
+def _tracked_files_under(path: Path) -> set[Path]:
+    """返回目标目录下 git 已追踪文件,git 不可用时返回空集合。"""
+    try:
+        rel = path.relative_to(paths.ROOT_DIR)
+    except ValueError:
+        return set()
+
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "--", str(rel)],
+            cwd=paths.ROOT_DIR,
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=2,
+        )
+    except Exception:
+        return set()
+
+    if result.returncode != 0:
+        return set()
+
+    tracked: set[Path] = set()
+    for line in result.stdout.splitlines():
+        if line.strip():
+            tracked.add((paths.ROOT_DIR / line.strip()).resolve(strict=False))
+    return tracked
+
+
 def _scan_dir(path: Path) -> DirScan:
-    """
-    扫描目录，统计文件数和字节数
-    
-    Args:
-        path: 要扫描的目录
-        
-    Returns:
-        DirScan结果
-    """
+    """递归统计实际会被 reset 删除的文件数和字节数。"""
     if not path.exists():
         return DirScan(path=path, file_count=0, total_bytes=0)
-    
-    if not path.is_dir():
-        return DirScan(path=path, file_count=None, total_bytes=None, warning="不是目录")
-    
+
+    tracked_files = _tracked_files_under(path)
+    if path.is_file():
+        if path.resolve(strict=False) in tracked_files:
+            return DirScan(path=path, file_count=0, total_bytes=0)
+        try:
+            return DirScan(path=path, file_count=1, total_bytes=path.stat().st_size)
+        except OSError as exc:
+            logger.warning("扫描失败 %s: %s", _relative(path), exc)
+            return DirScan(
+                path=path,
+                file_count=None,
+                total_bytes=None,
+                warning=str(exc),
+            )
+
     file_count = 0
     total_bytes = 0
-    
     try:
         for item in path.rglob("*"):
-            if item.is_file():
-                file_count += 1
-                try:
+            try:
+                if (
+                    item.is_file()
+                    and item.resolve(strict=False) not in tracked_files
+                ):
+                    file_count += 1
                     total_bytes += item.stat().st_size
-                except OSError:
-                    pass
-    except OSError as e:
-        return DirScan(path=path, file_count=None, total_bytes=None, warning=str(e))
-    
-    warning = None
-    if total_bytes >= LARGE_DIR_BYTES:
-        size_gb = total_bytes / (1024**3)
-        warning = f"大目录预警: {size_gb:.2f} GiB"
-    
-    return DirScan(path=path, file_count=file_count, total_bytes=total_bytes, warning=warning)
+            except OSError as exc:
+                logger.warning("扫描条目失败 %s: %s", _relative(item), exc)
+                return DirScan(
+                    path=path,
+                    file_count=None,
+                    total_bytes=None,
+                    warning=str(exc),
+                )
+    except OSError as exc:
+        logger.warning("扫描目录失败 %s: %s", _relative(path), exc)
+        return DirScan(path=path, file_count=None, total_bytes=None, warning=str(exc))
+
+    return DirScan(path=path, file_count=file_count, total_bytes=total_bytes)
 
 
 def _has_deletable_content(scan: DirScan) -> bool:
-    """检查是否有可删除的内容"""
-    return scan.file_count is not None and scan.file_count > 0
+    """判断扫描结果中是否存在需要展示/删除的有效内容。"""
+    if scan.file_count is None or scan.total_bytes is None:
+        return True
+    return scan.file_count > 0 or scan.total_bytes > 0
 
 
-def _format_size(size_bytes: int | None) -> str:
-    """格式化文件大小"""
-    if size_bytes is None:
-        return "N/A"
-    if size_bytes < 1024:
-        return f"{size_bytes} B"
-    elif size_bytes < 1024**2:
-        return f"{size_bytes / 1024:.1f} KB"
-    elif size_bytes < 1024**3:
-        return f"{size_bytes / (1024**2):.1f} MB"
-    else:
-        return f"{size_bytes / (1024**3):.2f} GB"
+def _format_scan_size(scan: DirScan) -> str:
+    if scan.total_bytes is None:
+        return "?"
+    if scan.total_bytes == 0:
+        return "0 B"
+    return _format_size(scan.total_bytes)
+
+
+def _format_file_count(scan: DirScan) -> str:
+    if scan.file_count is None:
+        return "?"
+    return str(scan.file_count)
+
+
+def _log_protected_dirs_summary() -> None:
+    logger.info("")
+    logger.info("以下重要目录【不会】被删除")
+    logger.info(" - 原始数据目录: %s", _relative(paths.RAW_DATA_DIR))
+    logger.info(" - 预训练模型目录: %s", _relative(paths.PRETRAINED_MODELS_DIR))
+    logger.info(" - 所有代码、文档等进git的目录")
 
 
 def _print_plan(scans: Iterable[DirScan], dry_run: bool) -> None:
-    """
-    打印删除计划
-    
-    Args:
-        scans: 目录扫描结果列表
-        dry_run: 是否为dry-run模式
-    """
+    """输出删除计划表。"""
     scan_list = list(scans)
-    
-    print()
+    if not scan_list:
+        logger.info("没有可删除内容")
+        _log_protected_dirs_summary()
+        if dry_run:
+            logger.info("💡 这是 dry-run（默认行为）。当前无需执行 reset。")
+        return
+
     if dry_run:
-        print("=" * LINE_WIDTH)
-        print("删除计划预览 (dry-run)".center(LINE_WIDTH))
-        print("=" * LINE_WIDTH)
+        logger.info("📋 [DRY-RUN] 计划如下（未实际删除）")
     else:
-        print("=" * LINE_WIDTH)
-        print("删除计划".center(LINE_WIDTH))
-        print("=" * LINE_WIDTH)
-    
-    # 表头
-    widths = [35, 10, 12, 13]
-    aligns = ['left', 'right', 'right', 'right']
-    print(format_table_row(['目录', '文件数', '大小', '状态'], widths, aligns))
-    print(format_table_separator(widths))
-    
+        logger.warning("⚠️ 即将删除以下目录")
+
+    widths = [34, 10, 14, 10]
+    aligns = ["left", "right", "right", "left"]
+    logger.info(format_table_row(["目录", "文件数", "大小", "状态"], widths, aligns))
+    logger.info(format_table_separator(widths))
+
+    total_files = 0
+    total_bytes = 0
+    has_unknown = False
     for scan in scan_list:
-        rel_path = _relative(scan.path)
-        file_count = str(scan.file_count) if scan.file_count is not None else "N/A"
-        size_str = _format_size(scan.total_bytes)
-        
-        if scan.warning:
-            status = "⚠️ 警告"
-        elif scan.file_count == 0:
-            status = "空"
+        if scan.file_count is None or scan.total_bytes is None:
+            has_unknown = True
         else:
-            status = "待删除"
-        
-        print(format_table_row([rel_path, file_count, size_str, status], widths, aligns))
-        
+            total_files += scan.file_count
+            total_bytes += scan.total_bytes
+
+        status = "存在" if scan.exists else "不存在"
         if scan.warning:
-            print(f"  ⚠️ {scan.warning}")
-    
-    print("=" * LINE_WIDTH)
-    print()
+            status = "扫描告警"
+        logger.info(
+            format_table_row(
+                [
+                    _relative(scan.path),
+                    _format_file_count(scan),
+                    _format_scan_size(scan),
+                    status,
+                ],
+                widths,
+                aligns,
+            )
+        )
+
+    logger.info(format_table_separator(widths))
+    total_size_base = "0 B" if total_bytes == 0 else _format_size(total_bytes)
+    total_size = total_size_base if not has_unknown else f"{total_size_base} + ?"
+    total_count = str(total_files) if not has_unknown else f"{total_files} + ?"
+    logger.info(format_table_row(["合计", total_count, total_size, ""], widths, aligns))
+    logger.info(format_table_separator(widths))
+    _log_protected_dirs_summary()
+
+    for scan in scan_list:
+        if scan.total_bytes is not None and scan.total_bytes >= LARGE_DIR_BYTES:
+            logger.warning("%s 大于等于 1GiB ——这可能需要一会...", _relative(scan.path))
+
+    if dry_run:
+        logger.info("💡 这是 dry-run（默认行为）。要真正执行删除，请加 --yes:")
+        logger.info("   odp-reset --yes")
 
 
 def _confirm(target_count: int) -> bool:
-    """
-    交互式二次确认
-    
-    Args:
-        target_count: 待删除目录数量
-        
-    Returns:
-        True确认删除，False取消
-    """
-    print()
-    print("⚠️ " * 20)
-    print(f"即将删除 {target_count} 个目录中的所有文件！")
-    print("此操作不可逆！")
-    print("⚠️ " * 20)
-    print()
-    
+    """要求用户精确输入 RESET 才继续。"""
+    print("=" * LINE_WIDTH)
+    print(f"⚠️  你正要删除 {target_count} 个目录的内容。这个操作不可撤销。")
+    print("⚠️  如果确认,请精确输入大写的 'RESET'(其他任何输入都会取消):")
+    print("=" * LINE_WIDTH)
     try:
-        user_input = input("请输入大写 RESET 确认删除（其他任意输入取消）: ")
-        return user_input == "RESET"
-    except (EOFError, KeyboardInterrupt):
-        print("\n用户取消")
+        answer = input("> ")
+    except KeyboardInterrupt:
+        print()
+        return False
+    return answer == "RESET"
+
+
+def _on_rm_error(
+    func: Callable[[str], object],
+    path: str,
+    exc_info: tuple[type[BaseException], BaseException, object],
+) -> None:
+    """处理 Windows 只读文件: chmod +w 后重试一次。"""
+    exc = exc_info[1]
+    is_access_denied = (
+        isinstance(exc, PermissionError) or getattr(exc, "winerror", None) == 5
+    )
+    if not is_access_denied:
+        raise exc
+
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def _remove_file(path: Path) -> None:
+    try:
+        path.unlink()
+    except PermissionError:
+        os.chmod(path, stat.S_IWRITE)
+        path.unlink()
+
+
+def _delete_runtime_path(path: Path) -> bool:
+    """删除运行时产物;返回是否保留了 git tracked 文件。"""
+    if path.is_file():
+        if path.resolve(strict=False) in _tracked_files_under(path):
+            return True
+        _remove_file(path)
         return False
 
+    tracked_files = _tracked_files_under(path)
+    if not tracked_files:
+        shutil.rmtree(path, onerror=_on_rm_error)
+        return False
 
-def _on_rm_error(func, path, exc_info):
-    """
-    删除错误回调（处理Windows只读文件）
-    
-    Args:
-        func: 删除函数
-        path: 文件路径
-        exc_info: 异常信息
-    """
-    exc_type = exc_info[0]
-    if exc_type is PermissionError or (hasattr(exc_info[1], 'winerror') and exc_info[1].winerror == 5):
-        try:
-            os.chmod(path, stat.S_IWRITE)
-            func(path)
-        except Exception:
-            pass
-
-
-def _delete_runtime_path(path: Path) -> tuple[bool, str]:
-    """
-    删除单个运行时路径
-    
-    Args:
-        path: 要删除的路径
-        
-    Returns:
-        (是否成功, 错误信息)
-    """
-    if not path.exists():
-        return True, ""
-    
-    try:
-        if path.is_dir():
-            shutil.rmtree(path, onerror=_on_rm_error)
-        else:
-            path.unlink()
-        return True, ""
-    except Exception as e:
-        return False, str(e)
+    tracked_dirs = {tracked.parent for tracked in tracked_files}
+    for item in sorted(path.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+        resolved = item.resolve(strict=False)
+        if item.is_file():
+            if resolved not in tracked_files:
+                _remove_file(item)
+        elif item.is_dir() and resolved not in tracked_dirs:
+            try:
+                item.rmdir()
+            except OSError:
+                pass
+    return True
 
 
-def _execute_deletion(scans: Iterable[DirScan]) -> tuple[list[Path], list[DeleteFailure]]:
-    """
-    执行删除操作
-    
-    Args:
-        scans: 目录扫描结果列表
-        
-    Returns:
-        (成功删除的路径列表, 失败记录列表)
-    """
+def _execute_deletion(
+    scans: Iterable[DirScan],
+) -> tuple[list[Path], list[DeleteFailure]]:
+    """按计划执行删除,单目录失败不中断后续目录。"""
     scan_list = list(scans)
+    success: list[Path] = []
+    failures: list[DeleteFailure] = []
     total = len(scan_list)
-    success = []
-    failures = []
-    
-    print()
-    print("执行删除".center(LINE_WIDTH, '='))
-    
-    for i, scan in enumerate(scan_list, 1):
-        rel_path = _relative(scan.path)
-        print(f"[{i}/{total}] 删除: {rel_path}...", end=" ")
-        
-        if not _has_deletable_content(scan):
-            print("跳过（空目录）")
-            continue
-        
-        ok, error = _delete_runtime_path(scan.path)
-        if ok:
-            print("✓")
+
+    for index, scan in enumerate(scan_list, start=1):
+        rel = _relative(scan.path)
+        logger.info(
+            "[%d/%d] 删除 %s (%s, %s 个文件)",
+            index,
+            total,
+            rel,
+            _format_scan_size(scan),
+            _format_file_count(scan),
+        )
+        if scan.total_bytes is not None and scan.total_bytes >= LARGE_DIR_BYTES:
+            logger.warning("[%d/%d] ——这可能需要一会...", index, total)
+
+        if not scan.path.exists():
+            logger.info("[%d/%d] ✅ 已清理: %s (目录不存在)", index, total, rel)
             success.append(scan.path)
-        else:
-            print(f"✗ 失败: {error}")
+            continue
+
+        try:
+            preserved_tracked = _delete_runtime_path(scan.path)
+            if preserved_tracked:
+                logger.info("[%d/%d] ✅ 已清理: %s (保留 git tracked 文件)", index, total, rel)
+            else:
+                logger.info("[%d/%d] ✅ 已删除: %s", index, total, rel)
+            success.append(scan.path)
+        except Exception as exc:
+            error = str(exc)
+            logger.error("[%d/%d] ❌ 删除失败 %s: %s", index, total, rel, error)
             failures.append(DeleteFailure(path=scan.path, error=error))
-    
-    print("=" * LINE_WIDTH)
+
     return success, failures
 
 
-def _validate_targets(targets: Iterable[Path]) -> list[Path]:
-    """
-    验证目标目录（双层防护第二层）
-    
-    Args:
-        targets: 待验证的目标目录
-        
-    Returns:
-        验证通过的目录列表
-        
-    Raises:
-        SystemExit: 发现受保护目录时终止
-    """
-    validated = []
-    
-    for target in targets:
-        if is_protected(target):
-            print(f"🚫 安全拦截: {_relative(target)} 是受保护目录，整体中止！")
-            raise SystemExit(2)
-        validated.append(target)
-    
-    return validated
-
-
 def _print_summary(success: list[Path], failures: list[DeleteFailure]) -> None:
-    """
-    打印执行汇总
-    
-    Args:
-        success: 成功删除的路径列表
-        failures: 失败记录列表
-    """
-    print()
-    print("执行汇总".center(LINE_WIDTH, '='))
-    print(f"成功删除: {len(success)} 个目录")
-    
-    if failures:
-        print(f"删除失败: {len(failures)} 个目录")
-        for f in failures:
-            print(f"  - {_relative(f.path)}: {f.error}")
-    else:
-        print("删除失败: 0 个目录")
-    
-    print("=" * LINE_WIDTH)
+    logger.info("=" * LINE_WIDTH)
+    logger.info("完成: 成功 %d 个,失败 %d 个", len(success), len(failures))
+    for failure in failures:
+        logger.error("  - %s: %s", _relative(failure.path), failure.error)
+    logger.info("=" * LINE_WIDTH)
 
 
-def _setup_reset_logger():
-    """配置重置专用日志器（写入 META_LOGGING_DIR）"""
-    import logging
-    from od_platform.common.logging_utils import get_logger
-    
-    get_logger(
-        base_path=META_LOGGING_DIR,
-        log_type="reset",
-        temp_log=False,
-        reset_handlers=True,
-    )
+def _validate_targets(targets: Iterable[Path]) -> list[Path]:
+    """验证目标目录（双层防护第二层）"""
+    target_list = list(targets)
+    for target in target_list:
+        if paths.is_protected(target):
+            logger.error(
+                "触发了 PROTECTED_DIRS 校验,中止 reset_project: %s",
+                _relative(target),
+            )
+            raise ValueError(f"受保护路径禁止删除: {target}")
+    return target_list
 
 
 def _build_parser() -> argparse.ArgumentParser:
     """构建命令行参数解析器"""
     parser = argparse.ArgumentParser(
         prog="odp-reset",
-        description="安全清理ODPlatform运行时产物",
+        description="安全重置 ODPlatform 运行时产物。默认 dry-run,必须 --yes 才删除。",
     )
-    
     parser.add_argument(
         "--yes",
         action="store_true",
-        help="真正执行删除（默认为dry-run）",
+        help="真正执行删除。未提供时只执行 dry-run。",
     )
-    
     parser.add_argument(
         "--force",
         action="store_true",
-        help="跳过交互确认（仅--yes时有效）",
+        help="跳过交互式确认,仅在同时提供 --yes 时生效。",
     )
-    
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="显式dry-run模式",
+        help="显式执行 dry-run。与 --yes 同时给出时以 dry-run 为准。",
     )
-    
     return parser
+
+
+def _setup_reset_logger() -> None:
+    """配置重置专用日志器（写入 META_LOGGING_DIR）"""
+    _configure_stdio()
+    context = _audit_context()
+    audit_line = "[AUDIT] " + json.dumps(context, ensure_ascii=False, sort_keys=True)
+    get_logger(
+        base_path=paths.META_LOGGING_DIR,
+        log_type="reset_project",
+        temp_log=False,
+        logger_name=RESET_LOGGER_NAME,
+        prelude_lines=[audit_line],
+        include_pid=True,
+        reset_handlers=True,
+    )
 
 
 # ============================================================
@@ -389,77 +447,43 @@ def reset_project(
     Returns:
         退出码
     """
-    # 参数冲突处理：dry-run优先
-    if dry_run and yes:
-        print("⚠️ 警告: --dry-run 和 --yes 同时指定，以 --dry-run 为准")
-        yes = False
-    
-    # 如果未指定--yes，默认为dry-run
-    if not yes:
-        dry_run = True
-    
-    # 配置日志
     _setup_reset_logger()
-    
-    # 采集审计上下文（在任何破坏性动作之前）
-    audit_data = _audit_context()
-    
-    print()
-    print("=" * LINE_WIDTH)
-    print("ODPlatform 项目重置".center(LINE_WIDTH))
-    print("=" * LINE_WIDTH)
-    print(f"项目根目录: {ROOT_DIR}")
-    print(f"模式: {'dry-run（预览）' if dry_run else '真实删除'}")
-    print("=" * LINE_WIDTH)
-    
-    # 1. 获取待重置目录列表
-    targets = get_dirs_to_reset()
-    
-    # 2. 双层防护第二层验证
+    logger.info("项目重置工具".center(LINE_WIDTH, "="))
+    logger.info("项目根目录: %s", paths.ROOT_DIR)
+
+    effective_dry_run = dry_run or not yes
+    if dry_run and yes:
+        logger.warning("⚠️ 同时给了 --dry-run 和 --yes，以 --dry-run 为准（只打印不删除）")
+    if effective_dry_run and force:
+        logger.info("--force 仅在 --yes 且非 dry-run 时生效,本次忽略")
+
     try:
-        validated_targets = _validate_targets(targets)
-    except SystemExit:
-        # 记录审计日志
-        write_audit_log(audit_data, META_LOGGING_DIR, action="reset_blocked")
-        raise
-    
-    # 3. 扫描目录
-    scans = [_scan_dir(t) for t in validated_targets]
-    
-    # 4. 打印删除计划
-    _print_plan(scans, dry_run)
-    
-    # 5. 如果是dry-run，到此结束
-    if dry_run:
-        print("💡 这是 dry-run（默认行为）。要真正执行删除，请加 --yes")
-        write_audit_log(audit_data, META_LOGGING_DIR, action="reset_dryrun")
+        targets = _validate_targets(paths.get_dirs_to_reset())
+    except ValueError:
+        return 2
+
+    scans = [
+        scan
+        for scan in (_scan_dir(target) for target in targets)
+        if _has_deletable_content(scan)
+    ]
+    _print_plan(scans, dry_run=effective_dry_run)
+
+    if effective_dry_run or not scans:
         return 0
-    
-    # 6. 交互式确认
-    if not force:
-        deletable_count = sum(1 for s in scans if _has_deletable_content(s))
-        if deletable_count > 0 and not _confirm(deletable_count):
-            print("用户取消")
-            write_audit_log(audit_data, META_LOGGING_DIR, action="reset_cancelled")
-            return 0
-    
-    # 7. 执行删除
+
+    if not force and not _confirm(len(targets)):
+        logger.warning("❌ 用户取消,未执行删除")
+        return 0
+
     success, failures = _execute_deletion(scans)
-    
-    # 8. 打印汇总
     _print_summary(success, failures)
-    
-    # 9. 记录审计日志
-    audit_data["deleted"] = [_relative(s) for s in success]
-    audit_data["failures"] = [{"path": _relative(f.path), "error": f.error} for f in failures]
-    write_audit_log(audit_data, META_LOGGING_DIR, action="reset")
-    
-    # 10. 返回退出码
-    if failures:
-        if len(failures) == len(scans):
-            return 2  # 全部失败
-        return 1  # 部分失败
-    return 0  # 全部成功
+
+    if not failures:
+        return 0
+    if len(failures) == len(scans):
+        return 2
+    return 1
 
 
 # ============================================================
@@ -468,22 +492,18 @@ def reset_project(
 
 def main() -> int:
     """CLI 入口"""
+    _configure_stdio()
     parser = _build_parser()
     args = parser.parse_args()
-    
     try:
-        return reset_project(
-            yes=args.yes,
-            force=args.force,
-            dry_run=args.dry_run,
-        )
+        return reset_project(yes=args.yes, force=args.force, dry_run=args.dry_run)
     except KeyboardInterrupt:
-        print("\n用户取消")
+        logger.warning("❌ 用户取消,未执行删除")
         return 0
-    except SystemExit as e:
-        return e.code
-    except Exception as e:
-        print(f"错误: {e}", file=sys.stderr)
+    except Exception as exc:
+        if not logger.handlers:
+            logging.basicConfig(level=logging.ERROR)
+        logger.exception("reset_project 未捕获异常: %s", exc)
         return 1
 
 

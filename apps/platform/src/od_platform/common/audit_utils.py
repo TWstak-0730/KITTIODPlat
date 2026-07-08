@@ -15,11 +15,11 @@
 from __future__ import annotations
 
 import getpass
-import os
 import platform
+import socket
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -52,7 +52,7 @@ def _git_commit(repo_dir: Path | None = None) -> str:
     
     try:
         result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
+            ["git", "rev-parse", "HEAD"],
             cwd=repo_dir,
             capture_output=True,
             text=True,
@@ -72,7 +72,7 @@ def _audit_context() -> dict[str, Any]:
     
     Returns:
         包含11个字段的字典：
-        - timestamp: ISO格式时间戳
+        - timestamp: UTC ISO格式时间戳
         - tool_name: 工具名称
         - tool_version: 工具版本
         - user: 当前用户名
@@ -85,17 +85,18 @@ def _audit_context() -> dict[str, Any]:
         - git_commit: git commit hash
     """
     from od_platform.common.paths import ROOT_DIR
+    from od_platform._version import __version__
     
     return {
-        "timestamp": datetime.now().isoformat(),
-        "tool_name": "odp-reset",
-        "tool_version": "0.1.0",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "tool_name": "reset_project",
+        "tool_version": __version__,
         "user": _safe_get_user(),
-        "hostname": platform.node(),
+        "hostname": socket.gethostname(),
         "cwd": str(Path.cwd()),
         "root_dir": str(ROOT_DIR),
-        "argv": sys.argv,
-        "os_info": f"{platform.system()} {platform.release()}",
+        "argv": list(sys.argv),
+        "os_info": platform.platform(),
         "python_version": platform.python_version(),
         "git_commit": _git_commit(ROOT_DIR),
     }
@@ -117,12 +118,13 @@ def write_audit_log(
     Returns:
         审计日志文件路径
     """
+    import json
+    
     log_dir.mkdir(parents=True, exist_ok=True)
     
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     log_file = log_dir / f"audit_{action}_{timestamp}.log"
     
-    import json
     content = {
         "AUDIT": True,
         "action": action,

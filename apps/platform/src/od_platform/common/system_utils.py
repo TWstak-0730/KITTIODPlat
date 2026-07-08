@@ -78,6 +78,19 @@ def _get_cpu_count() -> int:
     return os.cpu_count() or 1
 
 
+def _format_size(bytes_size: int | float | None) -> str:
+    """简洁的字节单位格式化"""
+    if bytes_size is None or not isinstance(bytes_size, (int, float)):
+        return "N/A"
+    if bytes_size >= 1024 ** 3:
+        return f"{bytes_size / (1024 ** 3):.2f} GB"
+    if bytes_size >= 1024 ** 2:
+        return f"{bytes_size / (1024 ** 2):.2f} MB"
+    if bytes_size >= 1024:
+        return f"{bytes_size / 1024:.2f} KB"
+    return f"{bytes_size} B"
+
+
 def _get_gpu_info() -> tuple[bool, int, list[str]]:
     """
     获取 GPU 信息
