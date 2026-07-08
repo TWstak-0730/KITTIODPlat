@@ -386,12 +386,20 @@ class ThreadedPipeline:
                     renderer.start()
 
                     if self.show:
-                        display = _Display(out_queue, self.window_name, controller)
-                        display.start()
+                        # macOS不支持非主线程调用cv2.imshow
+                        import sys
+                        if sys.platform == "darwin":
+                            pass  # macOS: 在主循环中显示，不创建Display线程
+                        else:
+                            display = _Display(out_queue, self.window_name, controller)
+                            display.start()
 
                 images = [frame.image for frame in batch]
                 results, labels_list, counts, batch_dt = self.processor.infer_batch(images)
                 stats.infer_time_sec += batch_dt
+
+                import sys
+                is_macos = sys.platform == "darwin"
 
                 for frame, result, labels, count in zip(batch, results, labels_list, counts):
                     stats.frames += 1
@@ -400,6 +408,46 @@ class ThreadedPipeline:
                         stats.per_class[label] = stats.per_class.get(label, 0) + 1
                     metrics.infer.update()
 
+                    # macOS: 主线程直接渲染和显示
+                    if is_macos and self.show:
+                        import cv2
+                        start_draw = time.perf_counter()
+                        annotated = self.processor.draw(frame.image, result, labels, count)
+                        metrics.render.update()
+                        
+                        draw_hud(annotated, metrics, n_dets=count, show_info=self.show_info)
+                        cv2.imshow(self.window_name, annotated)
+                        
+                        key = cv2.waitKey(1) & 0xFF
+                        if key in (ord("q"), 27):
+                            logger.info("用户请求退出 (q/Esc).")
+                            interrupted = True
+                            break
+                        elif key == ord(" "):
+                            controller.toggle()
+                            logger.info("已暂停" if controller.is_paused() else "已恢复")
+                        
+                        # 暂停循环
+                        while controller.is_paused():
+                            if self._is_cancelled():
+                                break
+                            key = cv2.waitKey(50) & 0xFF
+                            if key == ord(" "):
+                                controller.toggle()
+                                logger.info("已恢复")
+                            elif key in (ord("q"), 27):
+                                interrupted = True
+                                break
+                        
+                        if interrupted:
+                            break
+                        
+                        # 保存（非摄像头模式）
+                        if self.save:
+                            self.sink.write(frame, annotated)
+                        continue
+
+                    # 非macOS: 发送到渲染线程
                     item = (frame, result, labels, count)
                     if render_drop:
                         _put_latest(in_queue, item)
